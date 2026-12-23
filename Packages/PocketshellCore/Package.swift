@@ -27,7 +27,10 @@ let package = Package(
         ),
         .testTarget(
             name: "PocketshellCoreTests",
-            dependencies: ["PocketshellCore"]
+            dependencies: [
+                "PocketshellCore",
+                .product(name: "Citadel", package: "Citadel")
+            ]
         )
     ]
 )

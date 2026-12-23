@@ -252,6 +252,18 @@ public enum LivenessProbe {
             resolve(false)
         }
     }
+
+    public static func isServerRepliedAliveError(_ error: Error) -> Bool {
+        switch error {
+        case is SSHClient.CommandFailed,
+             is TTYSTDError,
+             CitadelError.commandOutputTooLarge,
+             CitadelError.channelFailure:
+            return true
+        default:
+            return false
+        }
+    }
 }
 
 /// Sendable credential snapshot used to construct `Citadel.SSHAuthenticationMethod` inside `@Sendable` closures.
@@ -302,15 +314,72 @@ private enum ResolvedSSHCredential: Sendable {
     }
 }
 
+private final class HostKeyValidationCancellationToken: Sendable {
+    private struct State: Sendable {
+        var cancelled = false
+        var task: Task<Void, Never>?
+        var promise: EventLoopPromise<Void>?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    var isCancelled: Bool {
+        state.withLock { $0.cancelled }
+    }
+
+    func attach(task: Task<Void, Never>, promise: EventLoopPromise<Void>) {
+        let shouldCancel = state.withLock { s -> Bool in
+            if s.cancelled {
+                return true
+            }
+            s.task?.cancel()
+            s.promise?.fail(CancellationError())
+            s.task = task
+            s.promise = promise
+            return false
+        }
+        if shouldCancel {
+            task.cancel()
+            promise.fail(CancellationError())
+        }
+    }
+
+    func clear() {
+        state.withLock { s in
+            s.task = nil
+            s.promise = nil
+        }
+    }
+
+    func cancel() {
+        let (task, promise) = state.withLock { s -> (Task<Void, Never>?, EventLoopPromise<Void>?) in
+            s.cancelled = true
+            let existingTask = s.task
+            let existingPromise = s.promise
+            s.task = nil
+            s.promise = nil
+            return (existingTask, existingPromise)
+        }
+        task?.cancel()
+        promise?.fail(CancellationError())
+    }
+}
+
 private struct TOFUHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDelegate, Sendable {
     let hostname: String
     let port: Int
     let verifier: TOFUHostKeyVerifier
+    let cancellationToken: HostKeyValidationCancellationToken
 
     func validateHostKey(
         hostKey: NIOSSHPublicKey,
         validationCompletePromise: EventLoopPromise<Void>
     ) {
+        guard !cancellationToken.isCancelled else {
+            validationCompletePromise.fail(CancellationError())
+            return
+        }
+
         var buffer = ByteBuffer()
         hostKey.write(to: &buffer)
         let wireData = Data(buffer.readableBytesView)
@@ -320,19 +389,23 @@ private struct TOFUHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDel
             .first
             .map(String.init) ?? "unknown"
 
-        Task {
+        let task = Task {
+            defer { cancellationToken.clear() }
             do {
+                try Task.checkCancellation()
                 try await verifier.verify(
                     hostname: hostname,
                     port: port,
                     algorithm: algorithm,
                     publicKeyWireData: wireData
                 )
+                try Task.checkCancellation()
                 validationCompletePromise.succeed(())
             } catch {
                 validationCompletePromise.fail(error)
             }
         }
+        cancellationToken.attach(task: task, promise: validationCompletePromise)
     }
 }
 
@@ -434,9 +507,12 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
         }
 
         let effectiveValidator: SSHHostKeyValidator
+        let hostKeyValidationToken: HostKeyValidationCancellationToken?
         if let hostKeyValidator {
             effectiveValidator = hostKeyValidator
+            hostKeyValidationToken = nil
         } else {
+            let token = HostKeyValidationCancellationToken()
             let verifier = TOFUHostKeyVerifier(
                 store: knownHostsStore,
                 challengeHandler: onHostKeyChallenge
@@ -445,15 +521,18 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
                 TOFUHostKeyValidatorDelegate(
                     hostname: profile.hostname,
                     port: profile.port,
-                    verifier: verifier
+                    verifier: verifier,
+                    cancellationToken: token
                 )
             )
+            hostKeyValidationToken = token
         }
 
         try await internalState.connect(
             profile: profile,
             credential: credential,
             hostKeyValidator: effectiveValidator,
+            hostKeyValidationToken: hostKeyValidationToken,
             initialSize: initialSize,
             keepaliveInterval: keepaliveInterval
         )
@@ -565,6 +644,7 @@ private actor InternalState {
     private var keepaliveTask: Task<Void, Never>?
     private var inFlightProbe: (sessionID: UInt64, task: Task<Bool, Never>)?
     private var outboundTailTask: Task<Void, Never>?
+    private var hostKeyValidationToken: HostKeyValidationCancellationToken?
 
     private let stateContinuation: AsyncStream<SessionState>.Continuation
     private let outputContinuation: AsyncStream<Data>.Continuation
@@ -593,6 +673,8 @@ private actor InternalState {
         ptyTask = nil
         inFlightProbe?.task.cancel()
         inFlightProbe = nil
+        hostKeyValidationToken?.cancel()
+        hostKeyValidationToken = nil
         outboundTailTask = nil
         stdinWriterBox = nil
         appliedPTYSize = nil
@@ -620,6 +702,7 @@ private actor InternalState {
         profile: HostProfile,
         credential: ResolvedSSHCredential,
         hostKeyValidator: SSHHostKeyValidator,
+        hostKeyValidationToken: HostKeyValidationCancellationToken?,
         initialSize: TerminalSize,
         keepaliveInterval: Duration
     ) async throws {
@@ -627,6 +710,7 @@ private actor InternalState {
         let previousBox = tearDownCurrentSessionSync()
         activeProfile = profile
         currentSize = initialSize
+        self.hostKeyValidationToken = hostKeyValidationToken
         setState(.connecting)
 
         if let previousBox {
@@ -634,6 +718,7 @@ private actor InternalState {
         }
 
         guard self.sessionID == mySessionID else {
+            hostKeyValidationToken?.cancel()
             throw CancellationError()
         }
 
@@ -651,7 +736,17 @@ private actor InternalState {
 
         let connectedBox: SSHClientBox
         do {
-            let sshClient = try await SSHClient.connect(to: settings)
+            defer {
+                hostKeyValidationToken?.cancel()
+                if self.hostKeyValidationToken === hostKeyValidationToken {
+                    self.hostKeyValidationToken = nil
+                }
+            }
+            let sshClient = try await withTaskCancellationHandler {
+                try await SSHClient.connect(to: settings)
+            } onCancel: {
+                hostKeyValidationToken?.cancel()
+            }
             connectedBox = SSHClientBox(sshClient)
         } catch {
             if self.sessionID == mySessionID {
@@ -1005,12 +1100,15 @@ private actor InternalState {
         let probeTask = Task<Bool, Never> {
             await LivenessProbe.run(timeout: timeout) {
                 do {
-                    _ = try await box.client.executeCommand("exit 0", maxResponseSize: 1024)
-                    return true
-                } catch is SSHClient.CommandFailed {
+                    _ = try await box.client.executeCommand(
+                        "exit 0",
+                        maxResponseSize: 1024,
+                        mergeStreams: false,
+                        inShell: false
+                    )
                     return true
                 } catch {
-                    return false
+                    return LivenessProbe.isServerRepliedAliveError(error)
                 }
             }
         }

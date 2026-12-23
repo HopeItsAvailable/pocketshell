@@ -4,6 +4,62 @@ import os
 import PocketshellCore
 import XCTest
 
+private final class HostKeyPromptTestGate: Sendable {
+    private struct State: Sendable {
+        var promptStarted: CheckedContinuation<Void, Never>?
+        var decisionContinuation: CheckedContinuation<HostKeyTrustDecision, Never>?
+        var started = false
+        var pendingDecision: HostKeyTrustDecision?
+    }
+
+    private let state = OSAllocatedUnfairLock(initialState: State())
+
+    func awaitDecision() async -> HostKeyTrustDecision {
+        await withCheckedContinuation { cont in
+            let (startedWaiter, immediateDecision) = state.withLock { s -> (CheckedContinuation<Void, Never>?, HostKeyTrustDecision?) in
+                s.started = true
+                let waiter = s.promptStarted
+                s.promptStarted = nil
+                if let decision = s.pendingDecision {
+                    s.pendingDecision = nil
+                    return (waiter, decision)
+                }
+                s.decisionContinuation = cont
+                return (waiter, nil)
+            }
+            startedWaiter?.resume()
+            if let immediateDecision {
+                cont.resume(returning: immediateDecision)
+            }
+        }
+    }
+
+    func waitUntilPromptStarted() async {
+        await withCheckedContinuation { cont in
+            let alreadyStarted = state.withLock { s -> Bool in
+                if s.started { return true }
+                s.promptStarted = cont
+                return false
+            }
+            if alreadyStarted {
+                cont.resume()
+            }
+        }
+    }
+
+    func resolve(_ decision: HostKeyTrustDecision) {
+        let cont = state.withLock { s -> CheckedContinuation<HostKeyTrustDecision, Never>? in
+            if let c = s.decisionContinuation {
+                s.decisionContinuation = nil
+                return c
+            }
+            s.pendingDecision = decision
+            return nil
+        }
+        cont?.resume(returning: decision)
+    }
+}
+
 final class KnownHostsTOFUTests: XCTestCase {
     private func makeStore() -> KeychainKnownHostsStore {
         KeychainKnownHostsStore(backend: InMemoryKeychainBackend())
@@ -264,5 +320,66 @@ final class KnownHostsTOFUTests: XCTestCase {
             try knownHostsStore.loadHostKey(hostname: "[::1]", port: 22)?.publicKeyWireData,
             ipv6Key.wireData
         )
+    }
+
+    func testCancelledVerificationNeverPersistsUnknownOrMismatchedHostKey() async throws {
+        let knownHostsStore = makeStore()
+        let firstKey = makeHostKeyWireBlob()
+        let secondKey = makeHostKeyWireBlob()
+
+        let unknownGate = HostKeyPromptTestGate()
+        let unknownVerifier = TOFUHostKeyVerifier(store: knownHostsStore) { _ in
+            await unknownGate.awaitDecision()
+        }
+        let unknownTask = Task {
+            try await unknownVerifier.verify(
+                hostname: "windows-20",
+                port: 2222,
+                algorithm: "ssh-ed25519",
+                publicKeyWireData: firstKey.wireData
+            )
+        }
+        await unknownGate.waitUntilPromptStarted()
+        unknownTask.cancel()
+        unknownGate.resolve(.trustAndSave)
+
+        do {
+            try await unknownTask.value
+            XCTFail("Expected CancellationError for cancelled unknown-host verification")
+        } catch is CancellationError {
+        }
+        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+
+        let trustOnce = TOFUHostKeyVerifier(store: knownHostsStore) { _ in .trustAndSave }
+        try await trustOnce.verify(
+            hostname: "windows-20",
+            port: 2222,
+            algorithm: "ssh-ed25519",
+            publicKeyWireData: firstKey.wireData
+        )
+
+        let mismatchGate = HostKeyPromptTestGate()
+        let mismatchVerifier = TOFUHostKeyVerifier(store: knownHostsStore) { _ in
+            await mismatchGate.awaitDecision()
+        }
+        let mismatchTask = Task {
+            try await mismatchVerifier.verify(
+                hostname: "windows-20",
+                port: 2222,
+                algorithm: "ssh-ed25519",
+                publicKeyWireData: secondKey.wireData
+            )
+        }
+        await mismatchGate.waitUntilPromptStarted()
+        mismatchTask.cancel()
+        mismatchGate.resolve(.trustAndSave)
+
+        do {
+            try await mismatchTask.value
+            XCTFail("Expected CancellationError for cancelled mismatch verification")
+        } catch is CancellationError {
+        }
+        let stillPinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+        XCTAssertEqual(stillPinned.publicKeyWireData, firstKey.wireData)
     }
 }

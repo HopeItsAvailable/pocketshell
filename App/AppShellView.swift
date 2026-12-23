@@ -12,13 +12,15 @@ private final class HostKeyPrompter {
     private var continuation: CheckedContinuation<HostKeyTrustDecision, Never>?
 
     func prompt(for challenge: HostKeyChallenge) async -> HostKeyTrustDecision {
-        resolve(.reject)
+        reset()
         pendingChallenge = challenge
 
         return await withTaskCancellationHandler {
             await withCheckedContinuation { cont in
                 if Task.isCancelled {
-                    pendingChallenge = nil
+                    if pendingChallenge?.id == challenge.id {
+                        pendingChallenge = nil
+                    }
                     cont.resume(returning: .reject)
                     return
                 }
@@ -26,16 +28,24 @@ private final class HostKeyPrompter {
             }
         } onCancel: {
             Task { @MainActor [weak self] in
-                self?.resolve(.reject)
+                self?.resolve(.reject, for: challenge.id)
             }
         }
     }
 
-    func resolve(_ decision: HostKeyTrustDecision) {
+    func resolve(_ decision: HostKeyTrustDecision, for challengeID: UUID) {
+        guard pendingChallenge?.id == challengeID else { return }
         pendingChallenge = nil
         guard let cont = continuation else { return }
         continuation = nil
         cont.resume(returning: decision)
+    }
+
+    func reset() {
+        pendingChallenge = nil
+        guard let cont = continuation else { return }
+        continuation = nil
+        cont.resume(returning: .reject)
     }
 }
 
@@ -54,7 +64,8 @@ struct AppShellView: View {
     @State private var hostKeyPrompter: HostKeyPrompter
     @State private var terminalBridge = TerminalViewBridge()
     @State private var pendingURLMatch: DetectedURLMatch?
-    @State private var connectTask: Task<Void, Never>?
+    @State private var activeSessionTask: Task<Void, Never>?
+    @State private var lifecycleAttemptID: UInt64 = 0
     @State private var statusBanner: String?
     @State private var errorMessage: String?
 
@@ -90,15 +101,21 @@ struct AppShellView: View {
                 if selectedHost != nil {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Hosts") {
-                            connectTask?.cancel()
-                            connectTask = nil
-                            hostKeyPrompter.resolve(.reject)
-                            terminalBridge.clearPendingOutput()
-                            Task {
+                            lifecycleAttemptID &+= 1
+                            let disconnectAttempt = lifecycleAttemptID
+                            activeSessionTask?.cancel()
+                            hostKeyPrompter.reset()
+                            terminalBridge.reset()
+                            errorMessage = nil
+                            selectedHost = nil
+                            activeSessionTask = Task {
+                                defer {
+                                    if lifecycleAttemptID == disconnectAttempt {
+                                        activeSessionTask = nil
+                                    }
+                                }
+                                guard lifecycleAttemptID == disconnectAttempt else { return }
                                 await sessionController.disconnect()
-                                terminalBridge.reset()
-                                errorMessage = nil
-                                selectedHost = nil
                             }
                         }
                         .foregroundStyle(Color(palette.accent))
@@ -114,9 +131,19 @@ struct AppShellView: View {
         }
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active, selectedHost != nil else { return }
-            Task {
+            guard sessionController.state != .connecting && sessionController.state != .reconnecting else { return }
+            guard activeSessionTask == nil else { return }
+            lifecycleAttemptID &+= 1
+            let attemptID = lifecycleAttemptID
+            activeSessionTask = Task {
+                defer {
+                    if lifecycleAttemptID == attemptID {
+                        hostKeyPrompter.reset()
+                        activeSessionTask = nil
+                    }
+                }
                 let didReconnect = await sessionController.handleSceneDidBecomeActive()
-                if didReconnect {
+                if didReconnect && lifecycleAttemptID == attemptID {
                     errorMessage = nil
                 }
             }
@@ -156,8 +183,8 @@ struct AppShellView: View {
             isPresented: Binding(
                 get: { hostKeyPrompter.pendingChallenge != nil },
                 set: { isPresented in
-                    if !isPresented {
-                        hostKeyPrompter.resolve(.reject)
+                    if !isPresented, let id = hostKeyPrompter.pendingChallenge?.id {
+                        hostKeyPrompter.resolve(.reject, for: id)
                     }
                 }
             ),
@@ -165,17 +192,17 @@ struct AppShellView: View {
         ) { challenge in
             if challenge.isMismatch {
                 Button("Replace & Trust Key", role: .destructive) {
-                    hostKeyPrompter.resolve(.trustAndSave)
+                    hostKeyPrompter.resolve(.trustAndSave, for: challenge.id)
                 }
                 Button("Reject Connection", role: .cancel) {
-                    hostKeyPrompter.resolve(.reject)
+                    hostKeyPrompter.resolve(.reject, for: challenge.id)
                 }
             } else {
                 Button("Trust & Connect") {
-                    hostKeyPrompter.resolve(.trustAndSave)
+                    hostKeyPrompter.resolve(.trustAndSave, for: challenge.id)
                 }
                 Button("Cancel", role: .cancel) {
-                    hostKeyPrompter.resolve(.reject)
+                    hostKeyPrompter.resolve(.reject, for: challenge.id)
                 }
             }
         } message: { challenge in
@@ -369,9 +396,11 @@ struct AppShellView: View {
     }
 
     private func connect(to host: HostProfile) {
-        connectTask?.cancel()
-        connectTask = nil
-        hostKeyPrompter.resolve(.reject)
+        lifecycleAttemptID &+= 1
+        let attemptID = lifecycleAttemptID
+        activeSessionTask?.cancel()
+        activeSessionTask = nil
+        hostKeyPrompter.reset()
         errorMessage = nil
 
         do {
@@ -394,15 +423,20 @@ struct AppShellView: View {
         selectedHost = host
         let initialSize = terminalBridge.currentSize()
 
-        connectTask = Task {
+        activeSessionTask = Task {
             defer {
-                hostKeyPrompter.resolve(.reject)
+                if lifecycleAttemptID == attemptID {
+                    hostKeyPrompter.reset()
+                    activeSessionTask = nil
+                }
             }
             do {
                 try await sessionController.connect(to: host, initialSize: initialSize)
             } catch is CancellationError {
             } catch {
-                errorMessage = error.localizedDescription
+                if lifecycleAttemptID == attemptID {
+                    errorMessage = error.localizedDescription
+                }
             }
         }
     }

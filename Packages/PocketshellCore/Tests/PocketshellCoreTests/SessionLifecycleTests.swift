@@ -1,3 +1,4 @@
+@preconcurrency import Citadel
 import Foundation
 import os
 import PocketshellCore
@@ -7,18 +8,21 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
     private struct Storage: Sendable {
         var state: SessionState = .disconnected
         var alive: Bool = false
+        var handlesStartupInternally: Bool = false
         var livenessProbeOverride: Bool?
+        var immediatePostConnectState: SessionState?
         var connectCount: Int = 0
         var disconnectCount: Int = 0
         var sentPayloads: [Data] = []
         var resizedSizes: [TerminalSize] = []
         var eventLog: [String] = []
         var connectedProfiles: [HostProfile] = []
-        var connectGate: CheckedContinuation<Void, Error>?
-        var connectGateWaiter: CheckedContinuation<Void, Never>?
-        var suspendNextConnect: Bool = false
-        var pendingConnectResume: Bool = false
+        var connectGates: [CheckedContinuation<Void, Error>] = []
+        var connectGateWaiter: (expectedCount: Int, continuation: CheckedContinuation<Void, Never>)?
+        var suspendNextConnectCount: Int = 0
+        var pendingConnectResumes: Int = 0
         var sendDelayNanoseconds: UInt64 = 0
+        var resizeDelayNanoseconds: UInt64 = 0
         var failNextSend: Bool = false
     }
 
@@ -44,6 +48,10 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
         outputContinuation.finish()
     }
 
+    var handlesStartupCommandInternally: Bool {
+        storage.withLock { $0.handlesStartupInternally }
+    }
+
     var state: SessionState {
         get async {
             storage.withLock { $0.state }
@@ -55,23 +63,28 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
             s.connectCount += 1
             s.connectedProfiles.append(profile)
             s.state = .connecting
-            let suspend = s.suspendNextConnect
-            s.suspendNextConnect = false
-            return suspend
+            if s.suspendNextConnectCount > 0 {
+                s.suspendNextConnectCount -= 1
+                return true
+            }
+            return false
         }
         stateContinuation.yield(.connecting)
 
         if shouldSuspend {
             try await withCheckedThrowingContinuation { continuation in
                 let (shouldResumeImmediately, waiter) = storage.withLock { s -> (Bool, CheckedContinuation<Void, Never>?) in
-                    let w = s.connectGateWaiter
-                    s.connectGateWaiter = nil
-                    if s.pendingConnectResume {
-                        s.pendingConnectResume = false
-                        return (true, w)
+                    if s.pendingConnectResumes > 0 {
+                        s.pendingConnectResumes -= 1
+                        return (true, nil)
                     }
-                    s.connectGate = continuation
-                    return (false, w)
+                    s.connectGates.append(continuation)
+                    var readyWaiter: CheckedContinuation<Void, Never>?
+                    if let pendingWaiter = s.connectGateWaiter, s.connectGates.count >= pendingWaiter.expectedCount {
+                        s.connectGateWaiter = nil
+                        readyWaiter = pendingWaiter.continuation
+                    }
+                    return (false, readyWaiter)
                 }
                 waiter?.resume()
                 if shouldResumeImmediately {
@@ -80,12 +93,25 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
             }
         }
 
-        storage.withLock { s in
-            s.state = .connected
-            s.alive = true
+        let postState = storage.withLock { s -> SessionState? in
+            let override = s.immediatePostConnectState
+            s.immediatePostConnectState = nil
+            if let override {
+                s.state = override
+                s.alive = override.isConnected
+            } else {
+                s.state = .connected
+                s.alive = true
+            }
             s.livenessProbeOverride = nil
+            return override
         }
-        stateContinuation.yield(.connected)
+        if let postState {
+            stateContinuation.yield(.connected)
+            stateContinuation.yield(postState)
+        } else {
+            stateContinuation.yield(.connected)
+        }
     }
 
     func send(_ data: Data) async throws {
@@ -108,6 +134,10 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
     }
 
     func resize(to size: TerminalSize) async throws {
+        let delay = storage.withLock { $0.resizeDelayNanoseconds }
+        if delay > 0 {
+            try await Task.sleep(nanoseconds: delay)
+        }
         storage.withLock { s in
             s.resizedSizes.append(size)
             s.eventLog.append("resize:\(size.cols)x\(size.rows)")
@@ -176,20 +206,35 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
         stateContinuation.yield(state)
     }
 
+    func setHandlesStartupInternally(_ value: Bool) {
+        storage.withLock { $0.handlesStartupInternally = value }
+    }
+
+    func setImmediatePostConnectState(_ state: SessionState?) {
+        storage.withLock { $0.immediatePostConnectState = state }
+    }
+
     func setSuspendNextConnect(_ suspend: Bool) {
         storage.withLock { s in
-            s.suspendNextConnect = suspend
-            s.pendingConnectResume = false
+            s.suspendNextConnectCount = suspend ? 1 : 0
+            s.pendingConnectResumes = 0
         }
     }
 
-    func waitUntilConnectSuspended() async {
+    func setSuspendNextConnectCount(_ count: Int) {
+        storage.withLock { s in
+            s.suspendNextConnectCount = count
+            s.pendingConnectResumes = 0
+        }
+    }
+
+    func waitUntilConnectSuspended(count expectedCount: Int = 1) async {
         await withCheckedContinuation { continuation in
             let alreadySuspended = storage.withLock { s -> Bool in
-                if s.connectGate != nil {
+                if s.connectGates.count >= expectedCount {
                     return true
                 }
-                s.connectGateWaiter = continuation
+                s.connectGateWaiter = (expectedCount, continuation)
                 return false
             }
             if alreadySuspended {
@@ -200,11 +245,10 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
 
     func resumeSuspendedConnect() {
         let cont = storage.withLock { s -> CheckedContinuation<Void, Error>? in
-            if let c = s.connectGate {
-                s.connectGate = nil
-                return c
+            if !s.connectGates.isEmpty {
+                return s.connectGates.removeFirst()
             }
-            s.pendingConnectResume = true
+            s.pendingConnectResumes += 1
             return nil
         }
         cont?.resume()
@@ -212,6 +256,10 @@ private final class MockTerminalTransport: TerminalTransportProtocol {
 
     func setSendDelay(milliseconds: UInt64) {
         storage.withLock { $0.sendDelayNanoseconds = milliseconds * 1_000_000 }
+    }
+
+    func setResizeDelay(milliseconds: UInt64) {
+        storage.withLock { $0.resizeDelayNanoseconds = milliseconds * 1_000_000 }
     }
 
     func setFailNextSend(_ fail: Bool) {
@@ -481,5 +529,74 @@ final class SessionLifecycleTests: XCTestCase {
         } else {
             XCTFail("Expected .failed state, got \(finalState)")
         }
+    }
+
+    func testLivenessProbeClassifiesServerRepliedErrorsAsAliveAndTransportErrorsAsDead() {
+        XCTAssertTrue(LivenessProbe.isServerRepliedAliveError(CitadelError.commandOutputTooLarge))
+        XCTAssertTrue(LivenessProbe.isServerRepliedAliveError(CitadelError.channelFailure))
+
+        XCTAssertFalse(LivenessProbe.isServerRepliedAliveError(CitadelError.channelCreationFailed))
+        XCTAssertFalse(LivenessProbe.isServerRepliedAliveError(CitadelSSHError.notConnected))
+        XCTAssertFalse(LivenessProbe.isServerRepliedAliveError(CancellationError()))
+    }
+
+    func testImmediateDisconnectDuringConnectDoesNotLeaveControllerStuckConnected() async throws {
+        let transport = MockTerminalTransport()
+        let controller = TerminalSessionController(transport: transport)
+        let profile = HostProfile.macbook20Preset()
+
+        transport.setImmediatePostConnectState(.disconnected)
+        try await controller.connect(to: profile)
+        XCTAssertEqual(controller.state, .disconnected)
+
+        transport.setImmediatePostConnectState(.failed("remote PTY exited"))
+        try await controller.connect(to: profile)
+        XCTAssertEqual(controller.state, .failed("remote PTY exited"))
+
+        // Sibling path: foreground auto-reconnect hitting an immediate remote close
+        try await controller.connect(to: profile)
+        XCTAssertEqual(controller.state, .connected)
+        transport.simulateUnexpectedDrop()
+        transport.setImmediatePostConnectState(.disconnected)
+        let didReconnect = await controller.handleSceneDidBecomeActive()
+        XCTAssertFalse(didReconnect)
+        XCTAssertEqual(controller.state, .disconnected)
+    }
+
+    func testSupersededConnectDoesNotCancelNewerPreConnectResizeTask() async throws {
+        let transport = MockTerminalTransport()
+        transport.setHandlesStartupInternally(true)
+        transport.setSuspendNextConnectCount(2)
+        transport.setResizeDelay(milliseconds: 50)
+        let controller = TerminalSessionController(transport: transport)
+        let hostA = HostProfile.windows20WSL2Preset()
+        let hostB = HostProfile.macbook20Preset()
+
+        let firstConnect = Task {
+            try await controller.connect(to: hostA, initialSize: .defaultSize)
+        }
+        await transport.waitUntilConnectSuspended(count: 1)
+
+        let secondConnect = Task {
+            try await controller.connect(to: hostB, initialSize: .defaultSize)
+        }
+        await transport.waitUntilConnectSuspended(count: 2)
+
+        controller.enqueueResize(to: TerminalSize(cols: 46, rows: 35))
+        await Task.yield()
+
+        transport.resumeSuspendedConnect()
+        do {
+            try await firstConnect.value
+            XCTFail("Expected superseded connect to throw CancellationError")
+        } catch is CancellationError {
+        }
+
+        try await Task.sleep(for: .milliseconds(90))
+        XCTAssertEqual(transport.resizedSizes, [TerminalSize(cols: 46, rows: 35)])
+
+        transport.resumeSuspendedConnect()
+        try await secondConnect.value
+        XCTAssertEqual(controller.state, .connected)
     }
 }

@@ -207,7 +207,9 @@ public struct TOFUHostKeyVerifier: Sendable {
                 )
             )
 
+            try Task.checkCancellation()
             let decision = await challengeHandler(challenge)
+            try Task.checkCancellation()
             guard decision == .trustAndSave else {
                 throw HostKeyVerificationError.hostKeyMismatch(
                     hostname: hostname,
@@ -248,7 +250,9 @@ public struct TOFUHostKeyVerifier: Sendable {
             kind: .unknownHost
         )
 
+        try Task.checkCancellation()
         let decision = await challengeHandler(challenge)
+        try Task.checkCancellation()
         guard decision == .trustAndSave else {
             throw HostKeyVerificationError.untrustedUnknownHost(
                 hostname: hostname,

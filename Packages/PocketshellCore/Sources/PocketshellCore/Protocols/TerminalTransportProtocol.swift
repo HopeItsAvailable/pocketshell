@@ -258,12 +258,16 @@ public final class TerminalSessionController {
                 requestedSize: requestedSize,
                 operationGeneration: reconnectGeneration
             )
-            return true
+            return state.isConnected
         } catch {
             if generation == reconnectGeneration {
                 await transport.disconnect()
                 if generation == reconnectGeneration {
-                    state = .failed(error.localizedDescription)
+                    if error is CancellationError {
+                        state = .disconnected
+                    } else {
+                        state = .failed(error.localizedDescription)
+                    }
                 }
             }
             return false
@@ -294,8 +298,6 @@ public final class TerminalSessionController {
         operationGeneration: UInt64
     ) async throws {
         try await transport.connect(to: profile, initialSize: requestedSize)
-        preConnectResizeTask?.cancel()
-        preConnectResizeTask = nil
 
         guard generation == operationGeneration else {
             if activeProfile == nil {
@@ -303,6 +305,9 @@ public final class TerminalSessionController {
             }
             throw CancellationError()
         }
+
+        preConnectResizeTask?.cancel()
+        preConnectResizeTask = nil
 
         if lastTerminalSize != requestedSize {
             try await transport.resize(to: lastTerminalSize)
@@ -323,6 +328,25 @@ public final class TerminalSessionController {
         }
 
         state = .connected
+        await syncDisconnectedOrFailedStateFromTransport(expectedGeneration: operationGeneration)
+    }
+
+    private func syncDisconnectedOrFailedStateFromTransport(expectedGeneration: UInt64) async {
+        guard generation == expectedGeneration, state.isConnected else {
+            return
+        }
+        let liveState = await transport.state
+        guard generation == expectedGeneration, state.isConnected else {
+            return
+        }
+        switch liveState {
+        case .disconnected:
+            state = .disconnected
+        case .failed(let reason):
+            state = .failed(reason)
+        case .connecting, .connected, .reconnecting:
+            break
+        }
     }
 
     private func injectStartupCommandIfNeeded(for profile: HostProfile) async throws {
@@ -414,25 +438,12 @@ public final class TerminalSessionController {
 
     private func startObservingStreams() {
         let stateStream = transport.stateStream
-        let transportRef = self.transport
         let stateTask = Task { @MainActor [weak self] in
             for await _ in stateStream {
                 guard let self, self.state.isConnected else {
                     continue
                 }
-                let snapshotGeneration = self.generation
-                let liveState = await transportRef.state
-                guard self.generation == snapshotGeneration, self.state.isConnected else {
-                    continue
-                }
-                switch liveState {
-                case .disconnected:
-                    self.state = .disconnected
-                case .failed(let reason):
-                    self.state = .failed(reason)
-                case .connecting, .connected, .reconnecting:
-                    continue
-                }
+                await self.syncDisconnectedOrFailedStateFromTransport(expectedGeneration: self.generation)
             }
         }
 
