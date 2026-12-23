@@ -61,6 +61,27 @@ final class ArrowTrackpadEngineTests: XCTestCase {
         XCTAssertEqual(engine.activeDirection, .down)
     }
 
+    func testVerticalToHorizontalAxisSwitchResetsPreviousAxisRemainder() {
+        var engine = ArrowTrackpadEngine(stepPoints: 28)
+        engine.begin(at: 100, y: 100)
+
+        XCTAssertEqual(engine.update(to: 100, y: 52), [.up])
+        XCTAssertEqual(engine.update(to: 82, y: 52), [])
+        XCTAssertEqual(engine.update(to: 82, y: 42), [])
+        XCTAssertEqual(engine.update(to: 70, y: 42), [.left])
+        XCTAssertEqual(engine.activeDirection, .left)
+    }
+
+    func testDiagonalDriftOnLockedAxisDoesNotPrematurelySwitch() {
+        var engine = ArrowTrackpadEngine(stepPoints: 28)
+        engine.begin(at: 100, y: 100)
+
+        XCTAssertEqual(engine.update(to: 130, y: 100), [.right])
+        XCTAssertEqual(engine.update(to: 155, y: 115), [])
+        XCTAssertEqual(engine.update(to: 160, y: 118), [.right])
+        XCTAssertEqual(engine.activeDirection, .right)
+    }
+
     func testCustomSensitivityAndMinimumClamp() {
         var fastEngine = ArrowTrackpadEngine(stepPoints: 14)
         fastEngine.begin(at: 0, y: 0)

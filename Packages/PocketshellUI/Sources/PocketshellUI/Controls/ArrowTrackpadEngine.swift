@@ -122,10 +122,10 @@ public struct ArrowTrackpadEngine: Equatable, Sendable {
         // Discard leftover remainder from the previous axis once the user clearly switches axes.
         if let lockedAxis {
             switch lockedAxis {
-            case .horizontal where absY > absX && absY >= switchThreshold:
+            case .horizontal where absY >= switchThreshold && (abs(dy) > abs(dx) || absY > absX):
                 remainderX = 0
                 self.lockedAxis = .vertical
-            case .vertical where absX > absY && absX >= switchThreshold:
+            case .vertical where absX >= switchThreshold && (abs(dx) > abs(dy) || absX > absY):
                 remainderY = 0
                 self.lockedAxis = .horizontal
             default:
