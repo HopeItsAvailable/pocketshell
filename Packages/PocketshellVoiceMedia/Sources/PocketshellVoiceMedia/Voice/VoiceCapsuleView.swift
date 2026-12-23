@@ -368,7 +368,8 @@ public struct VoiceWaveformView: View {
 /// Hands-free push-to-talk microphone control supporting hold-to-dictate with optional Auto-Enter.
 public struct VoicePushToTalkButton: View {
     @Bindable private var stateMachine: VoiceSessionStateMachine
-    @State private var isPressing = false
+    @GestureState private var isPressing = false
+    @State private var startTask: Task<Void, Never>?
 
     public init(stateMachine: VoiceSessionStateMachine) {
         self.stateMachine = stateMachine
@@ -402,19 +403,31 @@ public struct VoicePushToTalkButton: View {
             )
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        guard !isPressing else { return }
-                        isPressing = true
-                        Task {
-                            await stateMachine.startListening(pushToTalk: true)
-                        }
-                    }
-                    .onEnded { _ in
-                        guard isPressing else { return }
-                        isPressing = false
-                        _ = stateMachine.endPushToTalk()
+                    .updating($isPressing) { _, state, _ in
+                        state = true
                     }
             )
+            .onChange(of: isPressing) { _, pressing in
+                if pressing {
+                    startTask?.cancel()
+                    startTask = Task {
+                        await stateMachine.startListening(pushToTalk: true)
+                    }
+                } else {
+                    startTask?.cancel()
+                    startTask = nil
+                    if stateMachine.isPushToTalkActive {
+                        _ = stateMachine.endPushToTalk()
+                    }
+                }
+            }
+            .onDisappear {
+                startTask?.cancel()
+                startTask = nil
+                if stateMachine.isPushToTalkActive {
+                    _ = stateMachine.endPushToTalk()
+                }
+            }
             .accessibilityLabel("Hold to speak")
     }
 }

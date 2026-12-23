@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 @testable import PocketshellVoiceMedia
@@ -167,6 +168,92 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         XCTAssertNotNil(regex?.firstMatch(in: randomName, range: range), "Unexpected filename: \(randomName)")
     }
 
+    func testStripsGPSAndIPTCMetadataWhilePreservingEXIFAndTIFF() throws {
+        let expectedTimestamp = "2026:12:22 14:35:00"
+        let sourceData = try makeSyntheticImageData(
+            width: 800,
+            height: 600,
+            utType: UTType.jpeg.identifier,
+            dateTimeOriginal: expectedTimestamp,
+            cameraModel: "iPhone 16 Pro",
+            orientation: 1,
+            includeGPS: true,
+            includeIPTC: true
+        )
+
+        let sourceRef = try XCTUnwrap(CGImageSourceCreateWithData(sourceData as CFData, nil))
+        let sourceProps = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(sourceRef, 0, nil) as? [String: Any]
+        )
+        XCTAssertNotNil(sourceProps[kCGImagePropertyGPSDictionary as String])
+        XCTAssertNotNil(sourceProps[kCGImagePropertyIPTCDictionary as String])
+
+        let payload = try converter.convert(
+            imageData: sourceData,
+            options: JPEGConversionOptions(quality: 0.85, maxDimension: 2048)
+        )
+
+        let outputRef = try XCTUnwrap(CGImageSourceCreateWithData(payload.jpegData as CFData, nil))
+        let outputProps = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(outputRef, 0, nil) as? [String: Any]
+        )
+        XCTAssertNil(outputProps[kCGImagePropertyGPSDictionary as String])
+        XCTAssertNil(outputProps[kCGImagePropertyIPTCDictionary as String])
+
+        let exif = try XCTUnwrap(outputProps[kCGImagePropertyExifDictionary as String] as? [String: Any])
+        XCTAssertEqual(exif[kCGImagePropertyExifDateTimeOriginal as String] as? String, expectedTimestamp)
+        XCTAssertEqual(exif[kCGImagePropertyExifDateTimeDigitized as String] as? String, expectedTimestamp)
+
+        let tiff = try XCTUnwrap(outputProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any])
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFMake as String] as? String, "Apple")
+        XCTAssertEqual(tiff[kCGImagePropertyTIFFModel as String] as? String, "iPhone 16 Pro")
+    }
+
+    func testCameraCaptureDataBuilderStripsGPSAndIPTCWhilePreservingEXIF() throws {
+        let expectedTimestamp = "2026:12:22 19:45:00"
+        let cgImage = try makeSyntheticCGImage(width: 400, height: 200)
+        let uiImage = UIImage(cgImage: cgImage, scale: 1.0, orientation: .right)
+        let metadata: [String: Any] = [
+            kCGImagePropertyExifDictionary as String: [
+                kCGImagePropertyExifDateTimeOriginal as String: expectedTimestamp,
+                kCGImagePropertyExifDateTimeDigitized as String: expectedTimestamp
+            ],
+            kCGImagePropertyTIFFDictionary as String: [
+                kCGImagePropertyTIFFMake as String: "Apple",
+                kCGImagePropertyTIFFModel as String: "iPhone 16 Pro"
+            ],
+            kCGImagePropertyGPSDictionary as String: [
+                kCGImagePropertyGPSLatitude as String: 37.7749,
+                kCGImagePropertyGPSLatitudeRef as String: "N",
+                kCGImagePropertyGPSLongitude as String: 122.4194,
+                kCGImagePropertyGPSLongitudeRef as String: "W"
+            ],
+            kCGImagePropertyIPTCDictionary as String: [
+                kCGImagePropertyIPTCCaptionAbstract as String: "Private caption"
+            ]
+        ]
+
+        let capturedData = try XCTUnwrap(
+            CameraCaptureDataBuilder.extractImageData(from: [
+                .originalImage: uiImage,
+                .mediaMetadata: metadata
+            ])
+        )
+
+        let capturedRef = try XCTUnwrap(CGImageSourceCreateWithData(capturedData as CFData, nil))
+        let capturedProps = try XCTUnwrap(
+            CGImageSourceCopyPropertiesAtIndex(capturedRef, 0, nil) as? [String: Any]
+        )
+        XCTAssertNil(capturedProps[kCGImagePropertyGPSDictionary as String])
+        XCTAssertNil(capturedProps[kCGImagePropertyIPTCDictionary as String])
+        XCTAssertEqual((capturedProps[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 6)
+
+        let payload = try converter.convert(imageData: capturedData)
+        XCTAssertEqual(payload.width, 200)
+        XCTAssertEqual(payload.height, 400)
+        XCTAssertEqual(payload.preservedDateTimeOriginal, expectedTimestamp)
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Date {
@@ -183,14 +270,7 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         return calendar.date(from: components)!
     }
 
-    private func makeSyntheticImageData(
-        width: Int,
-        height: Int,
-        utType: String,
-        dateTimeOriginal: String,
-        cameraModel: String?,
-        orientation: Int
-    ) throws -> Data {
+    private func makeSyntheticCGImage(width: Int, height: Int) throws -> CGImage {
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
         let context = try XCTUnwrap(
@@ -210,7 +290,20 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         context.setFillColor(red: 0.43, green: 0.95, blue: 0.65, alpha: 1.0)
         context.fill(CGRect(x: 20, y: 20, width: width / 3, height: height / 3))
 
-        let cgImage = try XCTUnwrap(context.makeImage())
+        return try XCTUnwrap(context.makeImage())
+    }
+
+    private func makeSyntheticImageData(
+        width: Int,
+        height: Int,
+        utType: String,
+        dateTimeOriginal: String,
+        cameraModel: String?,
+        orientation: Int,
+        includeGPS: Bool = false,
+        includeIPTC: Bool = false
+    ) throws -> Data {
+        let cgImage = try makeSyntheticCGImage(width: width, height: height)
         let mutableData = NSMutableData()
         let destination = try XCTUnwrap(
             CGImageDestinationCreateWithData(mutableData, utType as CFString, 1, nil)
@@ -229,6 +322,22 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
                 kCGImagePropertyTIFFMake as String: "Apple",
                 kCGImagePropertyTIFFModel as String: cameraModel,
                 kCGImagePropertyTIFFOrientation as String: orientation
+            ]
+        }
+
+        if includeGPS {
+            properties[kCGImagePropertyGPSDictionary as String] = [
+                kCGImagePropertyGPSLatitude as String: 37.7749,
+                kCGImagePropertyGPSLatitudeRef as String: "N",
+                kCGImagePropertyGPSLongitude as String: 122.4194,
+                kCGImagePropertyGPSLongitudeRef as String: "W"
+            ]
+        }
+
+        if includeIPTC {
+            properties[kCGImagePropertyIPTCDictionary as String] = [
+                kCGImagePropertyIPTCCaptionAbstract as String: "Private caption",
+                kCGImagePropertyIPTCKeywords as String: ["secret"]
             ]
         }
 

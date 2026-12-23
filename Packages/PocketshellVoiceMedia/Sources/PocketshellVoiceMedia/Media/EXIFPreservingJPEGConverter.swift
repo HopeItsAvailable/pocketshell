@@ -98,8 +98,8 @@ public enum ImageFilenameGenerator {
 }
 
 /// Converts HEIC, PNG, JPEG, and other ImageIO-supported images into upright JPEG files
-/// while strictly preserving EXIF (`DateTimeOriginal`, `DateTimeDigitized`, camera tags),
-/// TIFF, GPS, and IPTC metadata.
+/// while strictly preserving EXIF (`DateTimeOriginal`, `DateTimeDigitized`, camera tags)
+/// and TIFF/orientation metadata, and stripping GPS and IPTC metadata.
 public struct EXIFPreservingJPEGConverter: Sendable {
     public init() {}
 
@@ -163,14 +163,6 @@ public struct EXIFPreservingJPEGConverter: Sendable {
         if var tiffDict = sourceProperties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
             tiffDict[kCGImagePropertyTIFFOrientation as String] = 1
             destinationProperties[kCGImagePropertyTIFFDictionary as String] = tiffDict
-        }
-
-        if let gpsDict = sourceProperties[kCGImagePropertyGPSDictionary as String] as? [String: Any] {
-            destinationProperties[kCGImagePropertyGPSDictionary as String] = gpsDict
-        }
-
-        if let iptcDict = sourceProperties[kCGImagePropertyIPTCDictionary as String] as? [String: Any] {
-            destinationProperties[kCGImagePropertyIPTCDictionary as String] = iptcDict
         }
 
         let mutableData = NSMutableData()

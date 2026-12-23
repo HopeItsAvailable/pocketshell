@@ -239,6 +239,57 @@ final class MediaUploadCoordinatorTests: XCTestCase {
         )
     }
 
+    func testDefaultTildeDirectoryAndControlCharPathsAreSafelyInjected() async throws {
+        let fixedDate = makeUTCDate(year: 2026, month: 12, day: 23, hour: 1, minute: 2, second: 3)
+        let sourceBytes = try makePNGWithEXIF(
+            width: 320,
+            height: 240,
+            dateTimeOriginal: "2026:12:22 12:00:00"
+        )
+
+        let tildeTransport = ClosureMediaUploadTransport { _, remoteDir, filename, _ in
+            "\(remoteDir)/\(filename)"
+        }
+        var tildeInjected: [String] = []
+        let tildeCoordinator = MediaUploadCoordinator(
+            transport: tildeTransport,
+            onInjectTerminalPath: { tildeInjected.append($0) }
+        )
+
+        await tildeCoordinator.uploadImageData(sourceBytes, date: fixedDate, randomHex: { "a4f1" })
+
+        XCTAssertEqual(
+            tildeInjected,
+            ["~/.term-uploads/img-20261223-010203-a4f1.jpg "]
+        )
+
+        let hostileTransport = ClosureMediaUploadTransport { _, _, filename, _ in
+            "/tmp/\u{03}id\r/\(filename)"
+        }
+        var hostileInjected: [String] = []
+        let hostileCoordinator = MediaUploadCoordinator(
+            transport: hostileTransport,
+            onInjectTerminalPath: { hostileInjected.append($0) }
+        )
+
+        await hostileCoordinator.uploadImageData(sourceBytes, date: fixedDate, randomHex: { "cafe" })
+
+        XCTAssertEqual(
+            hostileInjected,
+            ["$'/tmp/\\x03id\\x0d/img-20261223-010203-cafe.jpg' "]
+        )
+        XCTAssertFalse(
+            hostileInjected[0].unicodeScalars.contains { scalar in
+                switch scalar.value {
+                case 0x00...0x1F, 0x7F, 0x80...0x9F:
+                    return true
+                default:
+                    return false
+                }
+            }
+        )
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Date {

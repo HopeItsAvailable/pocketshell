@@ -44,11 +44,17 @@ public struct SystemClipboardImageProvider: ClipboardImageProvider {
 
 /// Dark-obsidian 1-Tap Image Upload Intake sheet offering Photo Library, Camera, and automatic Clipboard paste.
 public struct MediaIntakeSheet: View {
+    private enum PendingCameraOutcome {
+        case captured(Data)
+        case failed(String)
+    }
+
     @Bindable private var coordinator: MediaUploadCoordinator
     @Environment(\.dismiss) private var dismiss
 
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showingCamera = false
+    @State private var pendingCameraOutcome: PendingCameraOutcome?
     @State private var clipboardHasImage = false
 
     private let clipboardProvider: any ClipboardImageProvider
@@ -107,21 +113,20 @@ public struct MediaIntakeSheet: View {
                 await handleSelectedPhotoItem(newItem)
             }
         }
-        .fullScreenCover(isPresented: $showingCamera) {
+        .fullScreenCover(isPresented: $showingCamera, onDismiss: {
+            handleCameraDismissed()
+        }) {
             CameraImagePickerView(
                 onCapture: { data in
+                    if let data, !data.isEmpty {
+                        pendingCameraOutcome = .captured(data)
+                    } else {
+                        pendingCameraOutcome = .failed("Could not read captured photo from Camera.")
+                    }
                     showingCamera = false
-                    guard let data else {
-                        coordinator.reportIntakeFailure("Could not read captured photo from Camera.")
-                        dismiss()
-                        return
-                    }
-                    dismiss()
-                    Task {
-                        await coordinator.uploadImageData(data)
-                    }
                 },
                 onCancel: {
+                    pendingCameraOutcome = nil
                     showingCamera = false
                 }
             )
@@ -203,6 +208,11 @@ public struct MediaIntakeSheet: View {
 
     private var cameraActionButton: some View {
         Button {
+            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
+                coordinator.reportIntakeFailure("Camera is not available on this device.")
+                dismiss()
+                return
+            }
             showingCamera = true
         } label: {
             intakeRow(
@@ -279,6 +289,22 @@ public struct MediaIntakeSheet: View {
             .foregroundStyle(VoiceMediaTheme.secondaryText.opacity(0.85))
     }
 
+    private func handleCameraDismissed() {
+        guard let outcome = pendingCameraOutcome else { return }
+        pendingCameraOutcome = nil
+
+        switch outcome {
+        case let .captured(data):
+            dismiss()
+            Task {
+                await coordinator.uploadImageData(data)
+            }
+        case let .failed(message):
+            coordinator.reportIntakeFailure(message)
+            dismiss()
+        }
+    }
+
     private func handleSelectedPhotoItem(_ item: PhotosPickerItem) async {
         do {
             guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
@@ -314,11 +340,7 @@ public struct CameraImagePickerView: UIViewControllerRepresentable {
 
     public func makeUIViewController(context: Context) -> UIImagePickerController {
         let picker = UIImagePickerController()
-        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            picker.sourceType = .camera
-        } else {
-            picker.sourceType = .photoLibrary
-        }
+        picker.sourceType = .camera
         picker.mediaTypes = [UTType.image.identifier]
         picker.allowsEditing = false
         picker.delegate = context.coordinator
@@ -389,6 +411,8 @@ enum CameraCaptureDataBuilder {
         }
 
         var properties = metadata ?? [:]
+        properties.removeValue(forKey: kCGImagePropertyGPSDictionary as String)
+        properties.removeValue(forKey: kCGImagePropertyIPTCDictionary as String)
         properties[kCGImagePropertyOrientation as String] = orientation
         properties[kCGImageDestinationLossyCompressionQuality as String] = 1.0
 

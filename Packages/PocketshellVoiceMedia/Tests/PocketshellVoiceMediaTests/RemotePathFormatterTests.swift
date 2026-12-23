@@ -85,4 +85,93 @@ final class RemotePathFormatterTests: XCTestCase {
         let siblingPath = "C:/Users/HaMikBackup/.term-uploads/img.jpg"
         XCTAssertEqual(RemotePathFormatter.rewrite(siblingPath, config: rewrite), siblingPath)
     }
+
+    func testTildeLeadingPathsPreserveExpansionWhileEscapingRemainder() {
+        XCTAssertEqual(
+            RemotePathFormatter.formatForTerminal(remotePath: "~/.term-uploads/img.jpg"),
+            "~/.term-uploads/img.jpg "
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.formatForTerminal(remotePath: "~/my dir/img.jpg"),
+            "~/'my dir/img.jpg' "
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.formatForTerminal(
+                remotePath: "~/my dir/o'neil.jpg",
+                appendTrailingSpace: false
+            ),
+            "~/'my dir/o'\\''neil.jpg'"
+        )
+        XCTAssertEqual(RemotePathFormatter.posixShellEscape("~"), "~")
+        XCTAssertEqual(RemotePathFormatter.posixShellEscape("~/"), "~/")
+
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("/tmp/foo~bar/img.jpg"),
+            "'/tmp/foo~bar/img.jpg'"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("~alice/img.jpg"),
+            "'~alice/img.jpg'"
+        )
+
+        let tildeRewrite = PathRewriteConfig(
+            sftpPrefix: "C:/Users/HaMik",
+            ptyPrefix: "~/uploads"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.formatForTerminal(
+                remotePath: #"C:\Users\HaMik\my dir\img.jpg"#,
+                rewrite: tildeRewrite
+            ),
+            "~/'uploads/my dir/img.jpg' "
+        )
+    }
+
+    func testControlCharactersUseAnsiCQuotingWithNoRawControlBytes() throws {
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("/tmp/\u{03}id\r"),
+            "$'/tmp/\\x03id\\x0d'"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("/tmp/\u{7F}id\r"),
+            "$'/tmp/\\x7fid\\x0d'"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("/tmp/\u{1B}[31mred"),
+            "$'/tmp/\\x1b[31mred'"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("/tmp/\u{9B}31m"),
+            "$'/tmp/\\xc2\\x9b31m'"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("/tmp/o'reilly\\dir/\u{15}clear\n"),
+            "$'/tmp/o\\'reilly\\\\dir/\\x15clear\\x0a'"
+        )
+        XCTAssertEqual(
+            RemotePathFormatter.posixShellEscape("~/\u{03}id\r"),
+            "~/$'\\x03id\\x0d'"
+        )
+
+        let controlRanges: [ClosedRange<UInt32>] = [0x00...0x1F, 0x7F...0x7F, 0x80...0x9F]
+        for range in controlRanges {
+            for rawValue in range {
+                let scalar = try XCTUnwrap(Unicode.Scalar(rawValue))
+                let escaped = RemotePathFormatter.formatForTerminal(
+                    remotePath: "/tmp/a\(String(scalar))b"
+                )
+                XCTAssertFalse(
+                    escaped.unicodeScalars.contains { candidate in
+                        switch candidate.value {
+                        case 0x00...0x1F, 0x7F, 0x80...0x9F:
+                            return true
+                        default:
+                            return false
+                        }
+                    },
+                    "Raw control byte leaked for U+\(String(rawValue, radix: 16)): \(escaped)"
+                )
+            }
+        }
+    }
 }

@@ -17,10 +17,18 @@ public final class VoiceSessionStateMachine {
     /// Invoked whenever a non-empty transcript is committed via `✓`, `↵`, or Auto-Enter push-to-talk.
     public var onCommit: ((VoiceCommitEvent) -> Void)?
 
+    private enum BackendStartOutcome: Sendable {
+        case started
+        case skipped
+        case failedVoice(VoiceError)
+        case failedOther(String)
+    }
+
     private let backend: (any SpeechRecognitionBackendProtocol)?
     private let haptics: any VoiceHapticsProtocol
     private let levelHistoryCount: Int
     private var sessionGeneration: UInt64 = 0
+    private var backendTask: Task<Void, Never>?
 
     /// Trimmed transcript ready for terminal injection.
     public var trimmedTranscript: String {
@@ -50,6 +58,9 @@ public final class VoiceSessionStateMachine {
 
     /// Starts a voice dictation session, requesting permissions and starting on-device capture if a backend is configured.
     public func startListening(pushToTalk: Bool = false) async {
+        guard !Task.isCancelled else {
+            return
+        }
         guard state != .requestingPermission && state != .listening else {
             return
         }
@@ -71,6 +82,11 @@ public final class VoiceSessionStateMachine {
         guard generation == sessionGeneration else {
             return
         }
+        if Task.isCancelled {
+            isPushToTalkActive = false
+            state = .idle
+            return
+        }
 
         switch permission {
         case .microphoneDenied:
@@ -87,39 +103,64 @@ public final class VoiceSessionStateMachine {
             break
         }
 
-        do {
-            try await backend.startRecognition { [weak self] event in
-                Task { @MainActor [weak self] in
-                    self?.handleBackendEvent(event, generation: generation)
+        let startOutcome = await enqueueBackendStart { [weak self] in
+            let shouldStart = await MainActor.run { [weak self] in
+                guard let self else { return false }
+                return self.sessionGeneration == generation
+            }
+            guard shouldStart else {
+                return .skipped
+            }
+            do {
+                try await backend.startRecognition { [weak self] event in
+                    Task { @MainActor [weak self] in
+                        self?.handleBackendEvent(event, generation: generation)
+                    }
                 }
+                return .started
+            } catch let voiceError as VoiceError {
+                return .failedVoice(voiceError)
+            } catch {
+                return .failedOther(error.localizedDescription)
             }
-        } catch let voiceError as VoiceError {
-            guard generation == sessionGeneration else {
-                await backend.cancelRecognition()
-                return
-            }
-            isPushToTalkActive = false
-            state = .error(voiceError)
-            haptics.playError()
-            return
-        } catch {
-            guard generation == sessionGeneration else {
-                await backend.cancelRecognition()
-                return
-            }
-            isPushToTalkActive = false
-            state = .error(.recognitionFailed(error.localizedDescription))
-            haptics.playError()
-            return
         }
 
         guard generation == sessionGeneration else {
-            await backend.cancelRecognition()
             return
         }
 
-        state = .listening
-        haptics.playStart()
+        if Task.isCancelled {
+            if case .started = startOutcome {
+                cancel()
+            } else {
+                isPushToTalkActive = false
+                state = .idle
+            }
+            return
+        }
+
+        switch startOutcome {
+        case .skipped:
+            transcript = ""
+            resetAudioLevels()
+            isPushToTalkActive = false
+            state = .idle
+        case let .failedVoice(voiceError):
+            transcript = ""
+            resetAudioLevels()
+            isPushToTalkActive = false
+            state = .error(voiceError)
+            haptics.playError()
+        case let .failedOther(message):
+            transcript = ""
+            resetAudioLevels()
+            isPushToTalkActive = false
+            state = .error(.recognitionFailed(message))
+            haptics.playError()
+        case .started:
+            state = .listening
+            haptics.playStart()
+        }
     }
 
     /// Updates the live partial transcript while listening or finalizing.
@@ -163,7 +204,7 @@ public final class VoiceSessionStateMachine {
         }
 
         if let backend {
-            Task {
+            enqueueBackendOperation {
                 await backend.cancelRecognition()
             }
         }
@@ -183,7 +224,10 @@ public final class VoiceSessionStateMachine {
         }
 
         if let backend {
-            await backend.cancelRecognition()
+            let task = enqueueBackendOperation {
+                await backend.cancelRecognition()
+            }
+            await task.value
         }
     }
 
@@ -207,7 +251,12 @@ public final class VoiceSessionStateMachine {
     /// - When the transcript is empty/whitespace-only, releases the microphone and returns cleanly to `.idle`.
     @discardableResult
     public func endPushToTalk() -> VoiceCommitEvent? {
-        guard state == .listening || state == .finalizing || state == .requestingPermission else {
+        if state == .requestingPermission {
+            cancel()
+            return nil
+        }
+
+        guard state == .listening || state == .finalizing else {
             isPushToTalkActive = false
             return nil
         }
@@ -228,7 +277,7 @@ public final class VoiceSessionStateMachine {
             resetAudioLevels()
             haptics.playStop()
             if let backend {
-                Task {
+                enqueueBackendOperation {
                     await backend.stopRecognition()
                 }
             }
@@ -272,13 +321,40 @@ public final class VoiceSessionStateMachine {
         haptics.playCommit()
 
         if let backend {
-            Task {
+            enqueueBackendOperation {
                 await backend.stopRecognition()
             }
         }
 
         onCommit?(event)
         return event
+    }
+
+    @discardableResult
+    private func enqueueBackendOperation(
+        _ operation: @escaping @Sendable () async -> Void
+    ) -> Task<Void, Never> {
+        let previous = backendTask
+        let next = Task.detached(priority: .userInitiated) {
+            await previous?.value
+            await operation()
+        }
+        backendTask = next
+        return next
+    }
+
+    private func enqueueBackendStart(
+        _ operation: @escaping @Sendable () async -> BackendStartOutcome
+    ) async -> BackendStartOutcome {
+        let previous = backendTask
+        let startTask = Task.detached(priority: .userInitiated) {
+            await previous?.value
+            return await operation()
+        }
+        backendTask = Task.detached(priority: .userInitiated) {
+            _ = await startTask.value
+        }
+        return await startTask.value
     }
 
     private func handleBackendEvent(_ event: SpeechBackendEvent, generation: UInt64) {
@@ -288,18 +364,27 @@ public final class VoiceSessionStateMachine {
 
         switch event {
         case let .partialTranscript(text):
-            updatePartial(text)
+            if state == .requestingPermission || state == .listening || state == .finalizing {
+                transcript = text
+            }
         case let .finalTranscript(text):
-            updateFinal(text)
+            if state == .requestingPermission || state == .listening || state == .finalizing {
+                transcript = text
+            }
         case let .audioLevel(level):
-            updateAudioLevel(level)
+            if state == .listening {
+                updateAudioLevel(level)
+            }
         case let .failed(voiceError):
+            sessionGeneration &+= 1
+            transcript = ""
             isPushToTalkActive = false
             resetAudioLevels()
             state = .error(voiceError)
             haptics.playError()
         case .ended:
-            if state == .listening {
+            sessionGeneration &+= 1
+            if state == .requestingPermission || state == .listening {
                 resetAudioLevels()
                 if hasCommittableTranscript {
                     state = .finalizing
@@ -307,6 +392,9 @@ public final class VoiceSessionStateMachine {
                     isPushToTalkActive = false
                     state = .idle
                 }
+            } else if state == .finalizing && !hasCommittableTranscript {
+                isPushToTalkActive = false
+                state = .idle
             }
         }
     }

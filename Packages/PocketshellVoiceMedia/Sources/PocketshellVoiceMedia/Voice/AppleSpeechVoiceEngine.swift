@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreGraphics
+import Dispatch
 import Foundation
 import Speech
 
@@ -9,25 +10,41 @@ import Speech
 /// Guarantees clean `AVAudioSession` activation/deactivation, input tap removal, and
 /// `AVAudioEngine` shutdown on every stop, cancel, completion, and error path.
 public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @unchecked Sendable {
-    private let locale: Locale
-    private let requireOnDevice: Bool
-    private let lock = NSLock()
+    private enum SessionPhase {
+        case idle
+        case listening(generation: UInt64, onEvent: @Sendable (SpeechBackendEvent) -> Void)
+        case finalizing(generation: UInt64, onEvent: @Sendable (SpeechBackendEvent) -> Void)
+    }
 
-    // Protected by `lock`.
+    private struct RecognitionCallbackPayload: Sendable {
+        let formattedText: String?
+        let isFinal: Bool
+        let errorDescription: String?
+
+        init(result: SFSpeechRecognitionResult?, error: (any Error)?) {
+            self.formattedText = result?.bestTranscription.formattedString
+            self.isFinal = result?.isFinal ?? false
+            self.errorDescription = error?.localizedDescription
+        }
+    }
+
+    private let locale: Locale
+    private let lifecycleQueue = DispatchQueue(label: "com.pocketshell.voice.speech-engine")
+
     private var activeGeneration: UInt64 = 0
+    private var sessionPhase: SessionPhase = .idle
     private var audioEngine: AVAudioEngine?
     private var recognitionRequest: SFSpeechAudioBufferRecognitionRequest?
     private var recognitionTask: SFSpeechRecognitionTask?
     private var hasInstalledTap: Bool = false
     private var isAudioSessionActive: Bool = false
 
-    public init(locale: Locale = .current, requireOnDevice: Bool = true) {
+    public init(locale: Locale = .current) {
         self.locale = locale
-        self.requireOnDevice = requireOnDevice
     }
 
     deinit {
-        teardownResources(cancelTask: true, expectedGeneration: nil)
+        cancelAllOnQueue(cancelTask: true)
     }
 
     public func requestPermissions() async -> VoicePermissionStatus {
@@ -48,115 +65,34 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     public func startRecognition(
         onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void
     ) async throws {
-        // Ensure any previous session is cleanly torn down before starting a new one.
-        teardownResources(cancelTask: true, expectedGeneration: nil)
-
-        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
-            throw VoiceError.recognizerUnavailable(localeIdentifier: locale.identifier)
-        }
-
-        if requireOnDevice && !recognizer.supportsOnDeviceRecognition {
-            throw VoiceError.onDeviceRecognitionUnavailable(localeIdentifier: locale.identifier)
-        }
-
-        let audioSession = AVAudioSession.sharedInstance()
-        do {
-            try audioSession.setCategory(
-                .playAndRecord,
-                mode: .measurement,
-                options: [.duckOthers, .defaultToSpeaker]
-            )
-            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
-        } catch {
-            throw VoiceError.audioSessionFailed(error.localizedDescription)
-        }
-
-        let engine = AVAudioEngine()
-        let request = SFSpeechAudioBufferRecognitionRequest()
-        request.shouldReportPartialResults = true
-        request.addsPunctuation = true
-        request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
-
-        let generation: UInt64 = withLock {
-            activeGeneration &+= 1
-            audioEngine = engine
-            recognitionRequest = request
-            isAudioSessionActive = true
-            return activeGeneration
-        }
-
-        let inputNode = engine.inputNode
-        let recordingFormat = inputNode.outputFormat(forBus: 0)
-        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
-            teardownResources(cancelTask: true, expectedGeneration: generation)
-            throw VoiceError.audioEngineFailed("No active audio input format available.")
-        }
-
-        // Install tap outside any MainActor context so CoreAudio's realtime thread executes safely.
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [request, onEvent] buffer, _ in
-            request.append(buffer)
-            let rms = Self.computeRMS(from: buffer)
-            let level = Self.normalizedAudioLevel(rms: rms)
-            onEvent(.audioLevel(level))
-        }
-
-        withLock {
-            if activeGeneration == generation {
-                hasInstalledTap = true
-            }
-        }
-
-        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
-            guard let self else { return }
-            guard self.isCurrentGeneration(generation) else { return }
-
-            if let result {
-                let text = result.bestTranscription.formattedString
-                if result.isFinal {
-                    onEvent(.finalTranscript(text))
-                    self.teardownResources(cancelTask: false, expectedGeneration: generation)
-                    onEvent(.ended)
-                    return
-                } else {
-                    onEvent(.partialTranscript(text))
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
+            lifecycleQueue.async {
+                do {
+                    try self.startRecognitionOnQueue(onEvent: onEvent)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
                 }
             }
-
-            if let error {
-                guard self.isCurrentGeneration(generation) else { return }
-                self.teardownResources(cancelTask: true, expectedGeneration: generation)
-                onEvent(.failed(.recognitionFailed(error.localizedDescription)))
-            }
-        }
-
-        withLock {
-            if activeGeneration == generation {
-                recognitionTask = task
-            } else {
-                task.cancel()
-            }
-        }
-
-        guard isCurrentGeneration(generation) else {
-            teardownResources(cancelTask: true, expectedGeneration: nil)
-            return
-        }
-
-        engine.prepare()
-        do {
-            try engine.start()
-        } catch {
-            teardownResources(cancelTask: true, expectedGeneration: generation)
-            throw VoiceError.audioEngineFailed(error.localizedDescription)
         }
     }
 
     public func stopRecognition() async {
-        teardownResources(cancelTask: false, expectedGeneration: nil)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lifecycleQueue.async {
+                self.stopRecognitionOnQueue()
+                continuation.resume()
+            }
+        }
     }
 
     public func cancelRecognition() async {
-        teardownResources(cancelTask: true, expectedGeneration: nil)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lifecycleQueue.async {
+                self.cancelAllOnQueue(cancelTask: true)
+                continuation.resume()
+            }
+        }
     }
 
     // MARK: - Audio Metering Helpers
@@ -190,69 +126,186 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
         return sqrt(sumOfSquares / Float(frameCount))
     }
 
-    // MARK: - Synchronized Teardown
+    // MARK: - Serialized Lifecycle
 
-    private func isCurrentGeneration(_ generation: UInt64) -> Bool {
-        withLock { activeGeneration == generation }
-    }
+    private func startRecognitionOnQueue(
+        onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void
+    ) throws {
+        cancelAllOnQueue(cancelTask: true)
 
-    private func teardownResources(cancelTask: Bool, expectedGeneration: UInt64?) {
-        let captured: (
-            engine: AVAudioEngine?,
-            request: SFSpeechAudioBufferRecognitionRequest?,
-            task: SFSpeechRecognitionTask?,
-            hadTap: Bool,
-            shouldDeactivateSession: Bool
-        )? = withLock {
-            if let expectedGeneration, activeGeneration != expectedGeneration {
-                return nil
-            }
-            activeGeneration &+= 1
-            let result = (
-                engine: audioEngine,
-                request: recognitionRequest,
-                task: recognitionTask,
-                hadTap: hasInstalledTap,
-                shouldDeactivateSession: isAudioSessionActive
-            )
-            audioEngine = nil
-            recognitionRequest = nil
-            recognitionTask = nil
-            hasInstalledTap = false
-            isAudioSessionActive = false
-            return result
+        guard let recognizer = SFSpeechRecognizer(locale: locale), recognizer.isAvailable else {
+            throw VoiceError.recognizerUnavailable(localeIdentifier: locale.identifier)
         }
 
-        guard let captured else { return }
+        guard recognizer.supportsOnDeviceRecognition else {
+            throw VoiceError.onDeviceRecognitionUnavailable(localeIdentifier: locale.identifier)
+        }
 
-        if let engine = captured.engine {
-            if captured.hadTap {
-                engine.inputNode.removeTap(onBus: 0)
+        let audioSession = AVAudioSession.sharedInstance()
+        do {
+            try audioSession.setCategory(
+                .playAndRecord,
+                mode: .measurement,
+                options: [.duckOthers, .defaultToSpeaker]
+            )
+            try audioSession.setActive(true, options: .notifyOthersOnDeactivation)
+        } catch {
+            throw VoiceError.audioSessionFailed(error.localizedDescription)
+        }
+        isAudioSessionActive = true
+
+        let engine = AVAudioEngine()
+        let request = SFSpeechAudioBufferRecognitionRequest()
+        request.shouldReportPartialResults = true
+        request.addsPunctuation = true
+        request.requiresOnDeviceRecognition = true
+
+        activeGeneration &+= 1
+        let generation = activeGeneration
+        audioEngine = engine
+        recognitionRequest = request
+        sessionPhase = .listening(generation: generation, onEvent: onEvent)
+
+        let inputNode = engine.inputNode
+        let recordingFormat = inputNode.outputFormat(forBus: 0)
+        guard recordingFormat.sampleRate > 0, recordingFormat.channelCount > 0 else {
+            cancelAllOnQueue(cancelTask: true)
+            throw VoiceError.audioEngineFailed("No active audio input format available.")
+        }
+
+        // Install tap outside any MainActor context so CoreAudio's realtime thread executes safely.
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: recordingFormat) { [request, onEvent] buffer, _ in
+            request.append(buffer)
+            let rms = Self.computeRMS(from: buffer)
+            let level = Self.normalizedAudioLevel(rms: rms)
+            onEvent(.audioLevel(level))
+        }
+        hasInstalledTap = true
+
+        let task = recognizer.recognitionTask(with: request) { [weak self] result, error in
+            guard let self else { return }
+            let payload = RecognitionCallbackPayload(result: result, error: error)
+            self.lifecycleQueue.async { [weak self] in
+                self?.handleRecognitionCallbackOnQueue(payload, generation: generation)
             }
+        }
+        recognitionTask = task
+
+        engine.prepare()
+        do {
+            try engine.start()
+        } catch {
+            cancelAllOnQueue(cancelTask: true)
+            throw VoiceError.audioEngineFailed(error.localizedDescription)
+        }
+    }
+
+    private func stopRecognitionOnQueue() {
+        stopAudioCaptureOnQueue()
+
+        switch sessionPhase {
+        case .idle, .finalizing:
+            return
+        case let .listening(generation, onEvent):
+            let request = recognitionRequest
+            recognitionRequest = nil
+            request?.endAudio()
+
+            if let task = recognitionTask {
+                sessionPhase = .finalizing(generation: generation, onEvent: onEvent)
+                task.finish()
+            } else {
+                activeGeneration &+= 1
+                sessionPhase = .idle
+            }
+        }
+    }
+
+    private func handleRecognitionCallbackOnQueue(
+        _ payload: RecognitionCallbackPayload,
+        generation: UInt64
+    ) {
+        switch sessionPhase {
+        case let .listening(currentGeneration, onEvent) where currentGeneration == generation:
+            if let text = payload.formattedText {
+                if payload.isFinal {
+                    cancelAllOnQueue(cancelTask: false)
+                    onEvent(.finalTranscript(text))
+                    onEvent(.ended)
+                    return
+                }
+                onEvent(.partialTranscript(text))
+            }
+
+            if let errorDescription = payload.errorDescription {
+                cancelAllOnQueue(cancelTask: true)
+                onEvent(.failed(.recognitionFailed(errorDescription)))
+            }
+
+        case let .finalizing(currentGeneration, onEvent) where currentGeneration == generation:
+            if let text = payload.formattedText {
+                if payload.isFinal {
+                    finishFinalizingOnQueue()
+                    onEvent(.finalTranscript(text))
+                    onEvent(.ended)
+                    return
+                }
+                onEvent(.partialTranscript(text))
+            }
+
+            if payload.errorDescription != nil {
+                finishFinalizingOnQueue()
+                onEvent(.ended)
+            }
+
+        case .idle, .listening, .finalizing:
+            return
+        }
+    }
+
+    private func finishFinalizingOnQueue() {
+        activeGeneration &+= 1
+        sessionPhase = .idle
+        recognitionRequest = nil
+        recognitionTask = nil
+    }
+
+    private func stopAudioCaptureOnQueue() {
+        if let engine = audioEngine {
             if engine.isRunning {
                 engine.stop()
             }
+            if hasInstalledTap {
+                engine.inputNode.removeTap(onBus: 0)
+            }
         }
+        audioEngine = nil
+        hasInstalledTap = false
 
-        captured.request?.endAudio()
-
-        if cancelTask {
-            captured.task?.cancel()
-        } else {
-            captured.task?.finish()
-        }
-
-        if captured.shouldDeactivateSession {
+        if isAudioSessionActive {
             try? AVAudioSession.sharedInstance().setActive(
                 false,
                 options: .notifyOthersOnDeactivation
             )
+            isAudioSessionActive = false
         }
     }
 
-    private func withLock<T>(_ body: () -> T) -> T {
-        lock.lock()
-        defer { lock.unlock() }
-        return body()
+    private func cancelAllOnQueue(cancelTask: Bool) {
+        activeGeneration &+= 1
+        sessionPhase = .idle
+        stopAudioCaptureOnQueue()
+
+        let request = recognitionRequest
+        recognitionRequest = nil
+        request?.endAudio()
+
+        let task = recognitionTask
+        recognitionTask = nil
+        if cancelTask {
+            task?.cancel()
+        } else {
+            task?.finish()
+        }
     }
 }
