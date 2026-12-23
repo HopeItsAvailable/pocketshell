@@ -164,6 +164,7 @@ public final class VoiceSessionStateMachine {
     }
 
     /// Updates the live partial transcript while listening or finalizing.
+    /// Ignores empty or whitespace-only updates while finalizing once a committable transcript exists.
     public func updatePartial(_ text: String) {
         guard state == .listening || state == .finalizing else {
             return
@@ -175,6 +176,7 @@ public final class VoiceSessionStateMachine {
     }
 
     /// Updates the finalized transcript while listening or finalizing.
+    /// Ignores empty or whitespace-only updates once a committable transcript exists.
     public func updateFinal(_ text: String) {
         guard state == .listening || state == .finalizing else {
             return
@@ -254,7 +256,7 @@ public final class VoiceSessionStateMachine {
     /// Handles release of a push-to-talk gesture.
     /// - When `autoEnterEnabled` is true and the transcript is non-empty, commits immediately with `sendEnter: true`.
     /// - When `autoEnterEnabled` is false and the transcript is non-empty, releases the microphone and transitions to `.finalizing` so the user can tap `✓`, `↵`, or `✕`.
-    /// - When the transcript is empty/whitespace-only, releases the microphone and returns cleanly to `.idle`.
+    /// - When released during permission/start setup or when the transcript is empty/whitespace-only, cancels recognition, releases the microphone, and returns cleanly to `.idle`.
     @discardableResult
     public func endPushToTalk() -> VoiceCommitEvent? {
         if state == .requestingPermission {

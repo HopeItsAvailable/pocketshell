@@ -46,6 +46,7 @@ public struct SystemClipboardImageProvider: ClipboardImageProvider {
         hasImages: () -> Bool,
         readImage: () -> Data?
     ) -> Data? {
+        // Inspect advertised UTIs first and bail on a nil read so a denied iOS paste prompt never re-prompts.
         if let matchedType = preferredTypes.first(where: { availableTypes.contains($0) }) {
             guard let rawData = readData(matchedType), !rawData.isEmpty else {
                 return nil
@@ -75,6 +76,7 @@ public struct MediaIntakeSheet: View {
 
     @State private var selectedPhotoItem: PhotosPickerItem?
     @State private var showingCamera = false
+    // Defer parent sheet dismissal to fullScreenCover's onDismiss to avoid an iOS nested-dismissal race.
     @State private var pendingCameraOutcome: PendingCameraOutcome?
     @State private var clipboardHasImage = false
 
@@ -342,7 +344,7 @@ public struct MediaIntakeSheet: View {
     }
 }
 
-/// UIKit camera capture wrapper guarded by `UIImagePickerController.isSourceTypeAvailable(.camera)`.
+/// UIKit camera capture wrapper. Callers must verify `UIImagePickerController.isSourceTypeAvailable(.camera)` before presenting it.
 public struct CameraImagePickerView: UIViewControllerRepresentable {
     private let onCapture: @MainActor (Data?) -> Void
     private let onCancel: @MainActor () -> Void

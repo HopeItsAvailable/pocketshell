@@ -99,7 +99,7 @@ public enum ImageFilenameGenerator {
 
 /// Converts HEIC, PNG, JPEG, and other ImageIO-supported images into upright JPEG files
 /// while strictly preserving EXIF (`DateTimeOriginal`, `DateTimeDigitized`, camera tags)
-/// and TIFF/orientation metadata, and stripping GPS and IPTC metadata.
+/// and TIFF metadata (normalizing orientation to upright), and stripping GPS and IPTC metadata.
 public struct EXIFPreservingJPEGConverter: Sendable {
     public init() {}
 
