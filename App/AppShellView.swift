@@ -1,11 +1,47 @@
+import Observation
 import PocketshellCore
 import SwiftUI
 #if canImport(UIKit)
 import UIKit
 #endif
 
+@MainActor
+@Observable
+private final class HostKeyPrompter {
+    var pendingChallenge: HostKeyChallenge?
+    private var continuation: CheckedContinuation<HostKeyTrustDecision, Never>?
+
+    func prompt(for challenge: HostKeyChallenge) async -> HostKeyTrustDecision {
+        resolve(.reject)
+        pendingChallenge = challenge
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                if Task.isCancelled {
+                    pendingChallenge = nil
+                    cont.resume(returning: .reject)
+                    return
+                }
+                self.continuation = cont
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.resolve(.reject)
+            }
+        }
+    }
+
+    func resolve(_ decision: HostKeyTrustDecision) {
+        pendingChallenge = nil
+        guard let cont = continuation else { return }
+        continuation = nil
+        cont.resume(returning: decision)
+    }
+}
+
 /// Minimal compilable SwiftUI shell wiring `PocketshellCore` presets, Keychain Ed25519 key copy,
-/// `CitadelSSHClient`, `SwiftTermHostView`, foreground reconnect checks, and URL confirmation.
+/// `CitadelSSHClient`, `SwiftTermHostView`, foreground reconnect checks, TOFU host-key confirmation,
+/// and URL confirmation.
 struct AppShellView: View {
     private let hostStore: KeychainHostStore
 
@@ -15,8 +51,10 @@ struct AppShellView: View {
     @State private var hosts: [HostProfile] = []
     @State private var selectedHost: HostProfile?
     @State private var sessionController: TerminalSessionController
+    @State private var hostKeyPrompter: HostKeyPrompter
     @State private var terminalBridge = TerminalViewBridge()
     @State private var pendingURLMatch: DetectedURLMatch?
+    @State private var connectTask: Task<Void, Never>?
     @State private var statusBanner: String?
     @State private var errorMessage: String?
 
@@ -24,7 +62,14 @@ struct AppShellView: View {
 
     init(hostStore: KeychainHostStore) {
         self.hostStore = hostStore
-        let client = CitadelSSHClient(hostStore: hostStore)
+        let prompter = HostKeyPrompter()
+        let client = CitadelSSHClient(
+            hostStore: hostStore,
+            onHostKeyChallenge: { challenge in
+                await prompter.prompt(for: challenge)
+            }
+        )
+        _hostKeyPrompter = State(initialValue: prompter)
         _sessionController = State(initialValue: TerminalSessionController(transport: client))
     }
 
@@ -45,8 +90,14 @@ struct AppShellView: View {
                 if selectedHost != nil {
                     ToolbarItem(placement: .topBarLeading) {
                         Button("Hosts") {
+                            connectTask?.cancel()
+                            connectTask = nil
+                            hostKeyPrompter.resolve(.reject)
+                            terminalBridge.clearPendingOutput()
                             Task {
                                 await sessionController.disconnect()
+                                terminalBridge.reset()
+                                errorMessage = nil
                                 selectedHost = nil
                             }
                         }
@@ -64,7 +115,10 @@ struct AppShellView: View {
         .onChange(of: scenePhase) { _, newPhase in
             guard newPhase == .active, selectedHost != nil else { return }
             Task {
-                await sessionController.handleSceneDidBecomeActive()
+                let didReconnect = await sessionController.handleSceneDidBecomeActive()
+                if didReconnect {
+                    errorMessage = nil
+                }
             }
         }
         .alert(
@@ -94,6 +148,38 @@ struct AppShellView: View {
             }
         } message: { match in
             Text(match.displayString)
+        }
+        .alert(
+            hostKeyPrompter.pendingChallenge?.isMismatch == true
+                ? "Host Key Changed"
+                : "Verify Host Key",
+            isPresented: Binding(
+                get: { hostKeyPrompter.pendingChallenge != nil },
+                set: { isPresented in
+                    if !isPresented {
+                        hostKeyPrompter.resolve(.reject)
+                    }
+                }
+            ),
+            presenting: hostKeyPrompter.pendingChallenge
+        ) { challenge in
+            if challenge.isMismatch {
+                Button("Replace & Trust Key", role: .destructive) {
+                    hostKeyPrompter.resolve(.trustAndSave)
+                }
+                Button("Reject Connection", role: .cancel) {
+                    hostKeyPrompter.resolve(.reject)
+                }
+            } else {
+                Button("Trust & Connect") {
+                    hostKeyPrompter.resolve(.trustAndSave)
+                }
+                Button("Cancel", role: .cancel) {
+                    hostKeyPrompter.resolve(.reject)
+                }
+            }
+        } message: { challenge in
+            Text(hostKeyChallengeMessage(for: challenge))
         }
     }
 
@@ -200,24 +286,31 @@ struct AppShellView: View {
         let hostTheme = TerminalThemePalette.preset(id: host.themeID)
 
         return VStack(spacing: 0) {
-            if !sessionController.state.isConnected {
-                HStack(spacing: 10) {
-                    Text(sessionController.state.statusDescription)
-                        .font(.caption.monospaced())
-                        .foregroundStyle(Color(palette.foreground))
-                    Spacer()
-                    if case .disconnected = sessionController.state {
-                        Button("Reconnect") {
-                            connect(to: host)
+            if !sessionController.state.isConnected || errorMessage != nil {
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 10) {
+                        Text(sessionController.state.statusDescription)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(Color(palette.foreground))
+                        Spacer()
+                        if case .disconnected = sessionController.state {
+                            Button("Reconnect") {
+                                connect(to: host)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(palette.accent))
+                        } else if case .failed = sessionController.state {
+                            Button("Retry") {
+                                connect(to: host)
+                            }
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(Color(palette.accent))
                         }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(palette.accent))
-                    } else if case .failed = sessionController.state {
-                        Button("Retry") {
-                            connect(to: host)
-                        }
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Color(palette.accent))
+                    }
+                    if let errorMessage, sessionController.state != .failed(errorMessage) {
+                        Text(errorMessage)
+                            .font(.caption2)
+                            .foregroundStyle(.red)
                     }
                 }
                 .padding(.horizontal, 14)
@@ -229,14 +322,10 @@ struct AppShellView: View {
                 bridge: terminalBridge,
                 theme: hostTheme,
                 onSendData: { data in
-                    Task {
-                        try? await sessionController.send(data)
-                    }
+                    sessionController.enqueueSend(data)
                 },
                 onResize: { size in
-                    Task {
-                        try? await sessionController.resize(to: size)
-                    }
+                    sessionController.enqueueResize(to: size)
                 },
                 onURLTap: { match in
                     pendingURLMatch = match
@@ -248,6 +337,29 @@ struct AppShellView: View {
 
     // MARK: - Actions
 
+    private func hostKeyChallengeMessage(for challenge: HostKeyChallenge) -> String {
+        switch challenge.kind {
+        case .unknownHost:
+            return """
+            First connection to \(challenge.hostname):\(challenge.port).
+            Key type: \(challenge.algorithm)
+            SHA-256: \(challenge.fingerprintSHA256)
+
+            Trust this host key and save it to Keychain?
+            """
+        case .hostKeyMismatch(let previousFingerprint, let previousAlgorithm):
+            return """
+            WARNING: The host key for \(challenge.hostname):\(challenge.port) has changed. Someone could be intercepting this connection.
+
+            Saved (\(previousAlgorithm)):
+            \(previousFingerprint)
+
+            Presented (\(challenge.algorithm)):
+            \(challenge.fingerprintSHA256)
+            """
+        }
+    }
+
     private func loadInitialHosts() {
         do {
             hosts = try hostStore.seedDefaultPresetsIfEmpty()
@@ -257,17 +369,38 @@ struct AppShellView: View {
     }
 
     private func connect(to host: HostProfile) {
+        connectTask?.cancel()
+        connectTask = nil
+        hostKeyPrompter.resolve(.reject)
         errorMessage = nil
+
+        do {
+            if case .generatedEd25519(let keyID) = host.authMethod,
+               try hostStore.loadPrivateKeyMaterial(keyID: keyID) == nil {
+                _ = try hostStore.generateEd25519KeyPair(keyID: keyID, comment: "pocketshell")
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
+
+        let isSwitchingHosts = selectedHost?.id != host.id
+        if isSwitchingHosts {
+            terminalBridge.reset()
+        } else {
+            terminalBridge.clearPendingOutput()
+        }
+
         selectedHost = host
         let initialSize = terminalBridge.currentSize()
 
-        Task {
+        connectTask = Task {
+            defer {
+                hostKeyPrompter.resolve(.reject)
+            }
             do {
-                if case .generatedEd25519(let keyID) = host.authMethod,
-                   try hostStore.loadPrivateKeyMaterial(keyID: keyID) == nil {
-                    _ = try hostStore.generateEd25519KeyPair(keyID: keyID, comment: "pocketshell")
-                }
                 try await sessionController.connect(to: host, initialSize: initialSize)
+            } catch is CancellationError {
             } catch {
                 errorMessage = error.localizedDescription
             }

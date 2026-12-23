@@ -83,10 +83,15 @@ public extension TerminalTransportProtocol {
 }
 
 /// Main-actor session coordinator driving connect, startup command injection,
-/// disconnect state tracking, and foreground auto-reconnect checks.
+/// disconnect state tracking, ordered outbound I/O, and foreground auto-reconnect checks.
 @MainActor
 @Observable
 public final class TerminalSessionController {
+    private enum OutboundOperation {
+        case send(Data, CheckedContinuation<Void, Error>?)
+        case resize(TerminalSize, CheckedContinuation<Void, Error>?)
+    }
+
     public private(set) var state: SessionState = .disconnected
     public private(set) var activeProfile: HostProfile?
     public private(set) var lastTerminalSize: TerminalSize = .defaultSize
@@ -96,6 +101,10 @@ public final class TerminalSessionController {
         (state: Task<Void, Never>?, output: Task<Void, Never>?)
     >(initialState: (nil, nil))
     private var outputHandler: (@MainActor (Data) -> Void)?
+    private var generation: UInt64 = 0
+    private var outboundQueue: [OutboundOperation] = []
+    private var outboundDrainTask: Task<Void, Never>?
+    private var preConnectResizeTask: Task<Void, Never>?
 
     public init(
         transport: any TerminalTransportProtocol,
@@ -123,49 +132,111 @@ public final class TerminalSessionController {
         to profile: HostProfile,
         initialSize: TerminalSize = .defaultSize
     ) async throws {
+        generation &+= 1
+        let operationGeneration = generation
+        resetOutboundQueue()
+
         activeProfile = profile
         lastTerminalSize = initialSize
         state = .connecting
 
         do {
-            try await transport.connect(to: profile, initialSize: initialSize)
-            state = .connected
-            try await injectStartupCommandIfNeeded(for: profile)
+            try await establishSession(
+                for: profile,
+                requestedSize: initialSize,
+                operationGeneration: operationGeneration
+            )
         } catch {
-            state = .failed(error.localizedDescription)
+            if generation == operationGeneration {
+                await transport.disconnect()
+                if generation == operationGeneration {
+                    state = .failed(error.localizedDescription)
+                }
+            }
             throw error
         }
     }
 
+    /// Synchronously enqueues PTY bytes in strict FIFO order for interactive terminal input callbacks.
+    public func enqueueSend(_ data: Data) {
+        guard !data.isEmpty, state.isConnected else { return }
+        outboundQueue.append(.send(data, nil))
+        startOutboundDrainIfNeeded()
+    }
+
+    /// Synchronously records and enqueues a terminal resize, coalescing consecutive pending resizes.
+    public func enqueueResize(to size: TerminalSize) {
+        lastTerminalSize = size
+        if state == .connecting || state == .reconnecting {
+            schedulePreConnectResizeIfNeeded()
+            return
+        }
+        guard state.isConnected else { return }
+
+        if case .resize(_, nil) = outboundQueue.last {
+            outboundQueue[outboundQueue.count - 1] = .resize(size, nil)
+        } else {
+            outboundQueue.append(.resize(size, nil))
+        }
+        startOutboundDrainIfNeeded()
+    }
+
     public func send(_ data: Data) async throws {
-        try await transport.send(data)
+        guard !data.isEmpty else { return }
+        try await withCheckedThrowingContinuation { continuation in
+            outboundQueue.append(.send(data, continuation))
+            startOutboundDrainIfNeeded()
+        }
     }
 
     public func sendText(_ text: String) async throws {
         guard !text.isEmpty else { return }
-        try await transport.send(Data(text.utf8))
+        try await send(Data(text.utf8))
     }
 
     public func resize(to size: TerminalSize) async throws {
         lastTerminalSize = size
+        if state == .connecting || state == .reconnecting {
+            if transport.handlesStartupCommandInternally {
+                try? await transport.resize(to: size)
+            }
+            return
+        }
         guard state.isConnected else { return }
-        try await transport.resize(to: size)
+        try await withCheckedThrowingContinuation { continuation in
+            outboundQueue.append(.resize(size, continuation))
+            startOutboundDrainIfNeeded()
+        }
     }
 
     public func disconnect() async {
-        await transport.disconnect()
+        generation &+= 1
+        resetOutboundQueue()
+        activeProfile = nil
         state = .disconnected
+        await transport.disconnect()
     }
 
     /// Invoked when the app returns to foreground (`scenePhase == .active`).
-    /// Detects dropped connections and triggers auto-reconnect when enabled on the active profile.
+    /// Detects dropped or half-open connections and triggers auto-reconnect when enabled on the active profile.
     @discardableResult
     public func handleSceneDidBecomeActive() async -> Bool {
         guard let profile = activeProfile else {
             return false
         }
+        guard state != .connecting && state != .reconnecting else {
+            return false
+        }
 
+        let checkGeneration = generation
         let alive = await transport.isConnectionAlive()
+        guard generation == checkGeneration,
+              activeProfile?.id == profile.id,
+              state != .connecting,
+              state != .reconnecting else {
+            return false
+        }
+
         if alive && state.isConnected {
             return false
         }
@@ -175,14 +246,26 @@ public final class TerminalSessionController {
             return false
         }
 
+        generation &+= 1
+        let reconnectGeneration = generation
+        resetOutboundQueue()
         state = .reconnecting
+
+        let requestedSize = lastTerminalSize
         do {
-            try await transport.connect(to: profile, initialSize: lastTerminalSize)
-            state = .connected
-            try await injectStartupCommandIfNeeded(for: profile)
+            try await establishSession(
+                for: profile,
+                requestedSize: requestedSize,
+                operationGeneration: reconnectGeneration
+            )
             return true
         } catch {
-            state = .failed(error.localizedDescription)
+            if generation == reconnectGeneration {
+                await transport.disconnect()
+                if generation == reconnectGeneration {
+                    state = .failed(error.localizedDescription)
+                }
+            }
             return false
         }
     }
@@ -195,13 +278,51 @@ public final class TerminalSessionController {
         guard let profile = activeProfile else {
             throw CitadelSSHError.notConnected
         }
+        let validatedFilename = try RemotePathBuilder.validateFilename(filename)
         return try await transport.uploadFile(
             data: data,
             remoteDirectory: profile.remoteUploadDirectory,
-            filename: filename,
+            filename: validatedFilename,
             pathRewriteRule: profile.pathRewriteRule,
             onProgress: onProgress
         )
+    }
+
+    private func establishSession(
+        for profile: HostProfile,
+        requestedSize: TerminalSize,
+        operationGeneration: UInt64
+    ) async throws {
+        try await transport.connect(to: profile, initialSize: requestedSize)
+        preConnectResizeTask?.cancel()
+        preConnectResizeTask = nil
+
+        guard generation == operationGeneration else {
+            if activeProfile == nil {
+                await transport.disconnect()
+            }
+            throw CancellationError()
+        }
+
+        if lastTerminalSize != requestedSize {
+            try await transport.resize(to: lastTerminalSize)
+            guard generation == operationGeneration else {
+                if activeProfile == nil {
+                    await transport.disconnect()
+                }
+                throw CancellationError()
+            }
+        }
+
+        try await injectStartupCommandIfNeeded(for: profile)
+        guard generation == operationGeneration else {
+            if activeProfile == nil {
+                await transport.disconnect()
+            }
+            throw CancellationError()
+        }
+
+        state = .connected
     }
 
     private func injectStartupCommandIfNeeded(for profile: HostProfile) async throws {
@@ -218,22 +339,110 @@ public final class TerminalSessionController {
         try await transport.send(Data((command + "\r").utf8))
     }
 
+    private func schedulePreConnectResizeIfNeeded() {
+        guard transport.handlesStartupCommandInternally, preConnectResizeTask == nil else {
+            return
+        }
+        let opGeneration = generation
+        preConnectResizeTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.generation == opGeneration {
+                    self.preConnectResizeTask = nil
+                }
+            }
+            var lastForwarded: TerminalSize?
+            while self.generation == opGeneration &&
+                    (self.state == .connecting || self.state == .reconnecting) {
+                let target = self.lastTerminalSize
+                if lastForwarded == target {
+                    break
+                }
+                lastForwarded = target
+                try? await self.transport.resize(to: target)
+            }
+        }
+    }
+
+    private func startOutboundDrainIfNeeded() {
+        guard outboundDrainTask == nil else { return }
+        let drainGeneration = generation
+        outboundDrainTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            defer {
+                if self.generation == drainGeneration {
+                    self.outboundDrainTask = nil
+                }
+            }
+
+            while !self.outboundQueue.isEmpty && self.generation == drainGeneration {
+                let operation = self.outboundQueue.removeFirst()
+                switch operation {
+                case .send(let data, let continuation):
+                    do {
+                        try await self.transport.send(data)
+                        continuation?.resume()
+                    } catch {
+                        continuation?.resume(throwing: error)
+                    }
+                case .resize(let size, let continuation):
+                    do {
+                        try await self.transport.resize(to: size)
+                        continuation?.resume()
+                    } catch {
+                        continuation?.resume(throwing: error)
+                    }
+                }
+            }
+        }
+    }
+
+    private func resetOutboundQueue() {
+        preConnectResizeTask?.cancel()
+        preConnectResizeTask = nil
+        outboundDrainTask?.cancel()
+        outboundDrainTask = nil
+        let pending = outboundQueue
+        outboundQueue.removeAll()
+        for operation in pending {
+            switch operation {
+            case .send(_, let continuation), .resize(_, let continuation):
+                continuation?.resume(throwing: CitadelSSHError.notConnected)
+            }
+        }
+    }
+
     private func startObservingStreams() {
         let stateStream = transport.stateStream
         let transportRef = self.transport
         let stateTask = Task { @MainActor [weak self] in
-            for await newState in stateStream {
-                if case .disconnected = newState, await transportRef.isConnectionAlive() {
+            for await _ in stateStream {
+                guard let self, self.state.isConnected else {
                     continue
                 }
-                self?.state = newState
+                let snapshotGeneration = self.generation
+                let liveState = await transportRef.state
+                guard self.generation == snapshotGeneration, self.state.isConnected else {
+                    continue
+                }
+                switch liveState {
+                case .disconnected:
+                    self.state = .disconnected
+                case .failed(let reason):
+                    self.state = .failed(reason)
+                case .connecting, .connected, .reconnecting:
+                    continue
+                }
             }
         }
 
         let outputStream = transport.outputStream
         let outputTask = Task { @MainActor [weak self] in
             for await chunk in outputStream {
-                self?.outputHandler?(chunk)
+                guard let self, self.activeProfile != nil else {
+                    continue
+                }
+                self.outputHandler?(chunk)
             }
         }
 

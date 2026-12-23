@@ -128,6 +128,111 @@ final class KeychainHostStoreTests: XCTestCase {
         XCTAssertThrowsError(try store.importPrivateKey("", keyID: "bad-2"))
     }
 
+    func testImportPKCS8Ed25519V1AndV2PrivateKeys() throws {
+        let key = Curve25519.Signing.PrivateKey()
+        let seed = Array(key.rawRepresentation)
+        let pub = Array(key.publicKey.rawRepresentation)
+        let expectedPublic = OpenSSHPublicKeyFormatter.formatEd25519(
+            publicKeyRawRepresentation: key.publicKey.rawRepresentation
+        )
+
+        // RFC 8410 PKCS#8 v1 Ed25519 DER: 30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 <seed>
+        let v1DER: [UInt8] = [
+            0x30, 0x2E,
+            0x02, 0x01, 0x00,
+            0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70,
+            0x04, 0x22, 0x04, 0x20
+        ] + seed
+        let v1PEM = "-----BEGIN PRIVATE KEY-----\n\(Data(v1DER).base64EncodedString())\n-----END PRIVATE KEY-----"
+
+        let importedV1 = try store.importPrivateKey(v1PEM, keyID: "ed-pkcs8-v1")
+        XCTAssertEqual(importedV1.format, .pemPKCS8Ed25519)
+        XCTAssertEqual(try store.loadOpenSSHPublicKey(keyID: "ed-pkcs8-v1"), expectedPublic)
+
+        // RFC 8410 Section 10.3 PKCS#8 v2 with implicit [1] publicKey (81 21 00 <pubkey>)
+        let v2ImplicitDER: [UInt8] = [
+            0x30, 0x51,
+            0x02, 0x01, 0x01,
+            0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70,
+            0x04, 0x22, 0x04, 0x20
+        ] + seed + [0x81, 0x21, 0x00] + pub
+        let v2ImplicitPEM = "-----BEGIN PRIVATE KEY-----\n\(Data(v2ImplicitDER).base64EncodedString())\n-----END PRIVATE KEY-----"
+
+        let importedV2Implicit = try store.importPrivateKey(v2ImplicitPEM, keyID: "ed-pkcs8-v2-implicit")
+        XCTAssertEqual(importedV2Implicit.format, .pemPKCS8Ed25519)
+        XCTAssertEqual(try store.loadOpenSSHPublicKey(keyID: "ed-pkcs8-v2-implicit"), expectedPublic)
+
+        // RFC 5958 PKCS#8 v2 with constructed [1] BIT STRING publicKey (a1 23 03 21 00 <pubkey>)
+        let v2ConstructedDER: [UInt8] = [
+            0x30, 0x53,
+            0x02, 0x01, 0x01,
+            0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70,
+            0x04, 0x22, 0x04, 0x20
+        ] + seed + [0xA1, 0x23, 0x03, 0x21, 0x00] + pub
+        let v2ConstructedPEM = "-----BEGIN PRIVATE KEY-----\n\(Data(v2ConstructedDER).base64EncodedString())\n-----END PRIVATE KEY-----"
+
+        let importedV2Constructed = try store.importPrivateKey(v2ConstructedPEM, keyID: "ed-pkcs8-v2-constructed")
+        XCTAssertEqual(importedV2Constructed.format, .pemPKCS8Ed25519)
+        XCTAssertEqual(try store.loadOpenSSHPublicKey(keyID: "ed-pkcs8-v2-constructed"), expectedPublic)
+    }
+
+    func testUnsupportedOpenSSHECDSAAndPKCS1RSAPEMRejectedAtImport() throws {
+        // Synthetic PKCS#1 RSA PEM header with valid DER SEQUENCE prefix
+        let fakeRSADER = Data([0x30, 0x22] + Array(repeating: UInt8(0x01), count: 34))
+        let pkcs1RSAPEM = "-----BEGIN RSA PRIVATE KEY-----\n\(fakeRSADER.base64EncodedString())\n-----END RSA PRIVATE KEY-----"
+
+        XCTAssertThrowsError(try store.importPrivateKey(pkcs1RSAPEM, keyID: "unsupported-rsa")) { error in
+            guard case HostStoreError.invalidPrivateKey = error else {
+                XCTFail("Expected invalidPrivateKey for PKCS#1 RSA PEM, got \(error)")
+                return
+            }
+        }
+        XCTAssertNil(try store.loadPrivateKeyMaterial(keyID: "unsupported-rsa"))
+
+        // Synthetic OpenSSH header declaring ecdsa-sha2-nistp256 key type
+        var openSSHBlob = Data("openssh-key-v1\0".utf8)
+        func appendString(_ s: String) {
+            let bytes = Data(s.utf8)
+            var len = UInt32(bytes.count).bigEndian
+            withUnsafeBytes(of: &len) { openSSHBlob.append(contentsOf: $0) }
+            openSSHBlob.append(bytes)
+        }
+        func appendUInt32(_ v: UInt32) {
+            var be = v.bigEndian
+            withUnsafeBytes(of: &be) { openSSHBlob.append(contentsOf: $0) }
+        }
+        appendString("none")
+        appendString("none")
+        appendString("")
+        appendUInt32(1)
+        var pubKeyBlob = Data()
+        let keyType = Data("ecdsa-sha2-nistp256".utf8)
+        var keyTypeLen = UInt32(keyType.count).bigEndian
+        withUnsafeBytes(of: &keyTypeLen) { pubKeyBlob.append(contentsOf: $0) }
+        pubKeyBlob.append(keyType)
+        appendUInt32(UInt32(pubKeyBlob.count))
+        openSSHBlob.append(pubKeyBlob)
+
+        let openSSHECDSA = "-----BEGIN OPENSSH PRIVATE KEY-----\n\(openSSHBlob.base64EncodedString())\n-----END OPENSSH PRIVATE KEY-----"
+        XCTAssertThrowsError(try store.importPrivateKey(openSSHECDSA, keyID: "unsupported-ecdsa")) { error in
+            guard case HostStoreError.invalidPrivateKey = error else {
+                XCTFail("Expected invalidPrivateKey for OpenSSH ECDSA, got \(error)")
+                return
+            }
+        }
+        XCTAssertNil(try store.loadPrivateKeyMaterial(keyID: "unsupported-ecdsa"))
+    }
+
+    func testOverwritingGeneratedEd25519WithNonEd25519DeletesStalePublicKey() throws {
+        let generated = try store.generateEd25519KeyPair(keyID: "shared-key-id")
+        XCTAssertEqual(try store.loadOpenSSHPublicKey(keyID: "shared-key-id"), generated.openSSHPublicKey)
+
+        let p256PEM = P256.Signing.PrivateKey().pemRepresentation
+        let imported = try store.importPrivateKey(p256PEM, keyID: "shared-key-id")
+        XCTAssertEqual(imported.format, .pemECDSA)
+        XCTAssertNil(try store.loadOpenSSHPublicKey(keyID: "shared-key-id"))
+    }
+
     func testBuiltInHostPresetsAndIdempotentSeeding() throws {
         let wsl2 = HostProfile.windows20WSL2Preset()
         XCTAssertEqual(wsl2.hostname, "windows-20")

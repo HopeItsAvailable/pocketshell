@@ -23,30 +23,9 @@ targets:
     dependencies:
       - package: PocketshellCore
         product: PocketshellCore
-    info:
-      path: App/Info.plist
-      properties:
-        CFBundleDisplayName: Pocketshell
-        CFBundleShortVersionString: "$(MARKETING_VERSION)"
-        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
-        UILaunchScreen: {}
-        UIRequiresFullScreen: false
-        UIApplicationSupportsIndirectInputEvents: true
-        NSMicrophoneUsageDescription: "Pocketshell uses the microphone for on-device voice dictation into your SSH terminal."
-        NSSpeechRecognitionUsageDescription: "Pocketshell uses on-device Apple Speech Recognition to transcribe voice commands without leaving the terminal."
-        NSPhotoLibraryUsageDescription: "Pocketshell accesses your photo library to upload selected images over SFTP and insert their remote path into the terminal."
-        NSCameraUsageDescription: "Pocketshell uses the camera to capture photos for 1-tap SFTP upload into your remote session."
-        UISupportedInterfaceOrientations:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
-        UISupportedInterfaceOrientations~ipad:
-          - UIInterfaceOrientationPortrait
-          - UIInterfaceOrientationPortraitUpsideDown
-          - UIInterfaceOrientationLandscapeLeft
-          - UIInterfaceOrientationLandscapeRight
     settings:
       base:
+        INFOPLIST_FILE: App/Info.plist
         PRODUCT_NAME: Pocketshell
         PRODUCT_BUNDLE_IDENTIFIER: com.pocketshell.app
         SWIFT_VERSION: "6.0"

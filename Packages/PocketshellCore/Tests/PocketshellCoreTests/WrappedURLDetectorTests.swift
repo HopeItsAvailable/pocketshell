@@ -156,4 +156,109 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(line1?.url.absoluteString, "https://example.com/first")
         XCTAssertNil(WrappedURLDetector.detectURL(in: rows, tappedRow: 1, tappedColumn: 3))
     }
+
+    func testOSC8PayloadSemicolonParsingHandlesDirectURLsAndParamsSafely() {
+        XCTAssertEqual(
+            WrappedURLDetector.parseOSC8Payload("https://example.com/app;jsessionid=123")?.absoluteString,
+            "https://example.com/app;jsessionid=123"
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.parseOSC8Payload("https://trusted.example/page;https://evil.example/phish")?.absoluteString,
+            "https://trusted.example/page;https://evil.example/phish"
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.parseOSC8Payload("id=abc:foo=bar;https://example.com/app;jsessionid=123")?.absoluteString,
+            "https://example.com/app;jsessionid=123"
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.parseOSC8Payload(";https://example.com/a;b=1")?.absoluteString,
+            "https://example.com/a;b=1"
+        )
+        XCTAssertNil(WrappedURLDetector.parseOSC8Payload("javascript:alert(1);https://evil.example"))
+        XCTAssertNil(WrappedURLDetector.parseOSC8Payload("javascript:a=1;https://evil.example"))
+        XCTAssertNil(WrappedURLDetector.parseOSC8Payload("mailto:user@example.com;https://evil.example"))
+    }
+
+    func testDisallowedRawOSC8PayloadBlocksWrappedTextFallback() {
+        let jsRow = TerminalRowSnapshot(
+            text: "https://example.com/looks-safe",
+            isWrappedFromPrevious: false,
+            osc8Payloads: [5: "id=1;javascript:alert(1)"]
+        )
+        XCTAssertNil(WrappedURLDetector.detectURL(in: [jsRow], tappedRow: 0, tappedColumn: 5))
+
+        let fileRow = TerminalRowSnapshot(
+            text: "https://example.com/looks-safe",
+            isWrappedFromPrevious: false,
+            osc8Payloads: [5: "file:///etc/passwd"]
+        )
+        XCTAssertNil(WrappedURLDetector.detectURL(in: [fileRow], tappedRow: 0, tappedColumn: 5))
+
+        // An empty OSC 8 closing payload has no link target and does not block plain text URLs
+        let closingRow = TerminalRowSnapshot(
+            text: "https://example.com/visible",
+            isWrappedFromPrevious: false,
+            osc8Payloads: [5: "id=1;"]
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: [closingRow], tappedRow: 0, tappedColumn: 5)?.url.absoluteString,
+            "https://example.com/visible"
+        )
+    }
+
+    func testDoubleWidthCharactersMapVisualColumnsToCharacterOffsets() {
+        // 3 wide emojis (2 cols each = 6 cols), 1 space (col 6), then 24-char URL (cols 7...30)
+        let line = "🔗✅⚡ https://example.com/abc"
+        let widths = [2, 2, 2] + Array(repeating: 1, count: line.count - 3)
+        let mapping = TerminalRowSnapshot.columnMapping(forCellWidths: widths)
+
+        let rows = [
+            TerminalRowSnapshot(
+                text: line,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: mapping
+            )
+        ]
+
+        // Col 6 is the space before the URL -> must NOT hit the URL
+        XCTAssertNil(WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 6))
+        // Col 7 is 'h' at start of URL
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 7)?.url.absoluteString,
+            "https://example.com/abc"
+        )
+        // Col 30 is 'c' at end of URL (past `line.count == 28`)
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 30)?.url.absoluteString,
+            "https://example.com/abc"
+        )
+        // Col 31 is past end of row
+        XCTAssertNil(WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 31))
+
+        // Wrapped 2-line URL preceded by 2 double-width CJK characters
+        let wrappedRow0 = "中文 https://example.com/long/"
+        let wrappedWidths0 = [2, 2] + Array(repeating: 1, count: wrappedRow0.count - 2)
+        let wrappedRows = [
+            TerminalRowSnapshot(
+                text: wrappedRow0,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: wrappedWidths0)
+            ),
+            TerminalRowSnapshot(
+                text: "segment-two",
+                isWrappedFromPrevious: true
+            )
+        ]
+
+        let expectedWrapped = "https://example.com/long/segment-two"
+        XCTAssertNil(WrappedURLDetector.detectURL(in: wrappedRows, tappedRow: 0, tappedColumn: 4))
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: wrappedRows, tappedRow: 0, tappedColumn: 5)?.url.absoluteString,
+            expectedWrapped
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: wrappedRows, tappedRow: 1, tappedColumn: 4)?.url.absoluteString,
+            expectedWrapped
+        )
+    }
 }

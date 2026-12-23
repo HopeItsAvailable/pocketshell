@@ -59,6 +59,15 @@ public final class TerminalViewBridge {
         _ = terminalView?.resignFirstResponder()
     }
 
+    public func clearPendingOutput() {
+        pendingChunks.removeAll()
+    }
+
+    public func reset() {
+        pendingChunks.removeAll()
+        terminalView = nil
+    }
+
     public func currentSize() -> TerminalSize {
         guard let terminal = terminalView?.getTerminal() else {
             return .defaultSize
@@ -132,7 +141,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         let terminalView = TerminalView(frame: .zero, font: font, options: options)
         terminalView.terminalDelegate = context.coordinator
         terminalView.allowMouseReporting = true
-        terminalView.linkReporting = .implicit
+        terminalView.linkReporting = .none
         terminalView.keyboardAppearance = .dark
         terminalView.autocorrectionType = .no
         terminalView.autocapitalizationType = .none
@@ -206,7 +215,6 @@ public struct SwiftTermHostView: UIViewRepresentable {
         var appliedThemeID: String?
         var baseFontSize: CGFloat = CGFloat(TerminalFontPreferences.defaultFontSize)
         private var pinchStartFontSize: CGFloat = CGFloat(TerminalFontPreferences.defaultFontSize)
-        private var lastEmittedURL: (url: URL, timestamp: Date)?
 
         init(
             userDefaults: UserDefaults,
@@ -263,54 +271,102 @@ public struct SwiftTermHostView: UIViewRepresentable {
             let totalCols = terminal.cols
             guard totalRows > 0, totalCols > 0 else { return }
 
-            let location = gesture.location(in: terminalView)
-            let visibleY = location.y - terminalView.contentOffset.y
-            let cellWidth = terminalView.bounds.width / CGFloat(totalCols)
-            let cellHeight = terminalView.bounds.height / CGFloat(totalRows)
+            let optimalFrame = terminalView.getOptimalFrameSize()
+            let cellWidth = optimalFrame.width > 0
+                ? optimalFrame.width / CGFloat(totalCols)
+                : terminalView.bounds.width / CGFloat(totalCols)
+            let cellHeight = optimalFrame.height > 0
+                ? optimalFrame.height / CGFloat(totalRows)
+                : terminalView.bounds.height / CGFloat(totalRows)
             guard cellWidth > 0, cellHeight > 0 else { return }
 
+            let location = gesture.location(in: terminalView)
             let tappedCol = Int(floor(location.x / cellWidth))
-            let tappedRow = Int(floor(visibleY / cellHeight))
-            guard tappedRow >= 0, tappedRow < totalRows,
-                  tappedCol >= 0, tappedCol < totalCols else {
+            let bufferRow = Int(floor(location.y / cellHeight))
+            guard tappedCol >= 0, tappedCol < totalCols, bufferRow >= 0 else {
                 return
             }
 
-            var snapshots: [TerminalRowSnapshot] = []
-            snapshots.reserveCapacity(totalRows)
+            let scrollInvariantTappedRow = terminal.buffer.totalLinesTrimmed + bufferRow
+            guard terminal.getScrollInvariantLine(row: scrollInvariantTappedRow) != nil else {
+                return
+            }
 
-            for rowIndex in 0..<totalRows {
-                guard let bufferLine = terminal.getLine(row: rowIndex) else {
+            var startRow = scrollInvariantTappedRow
+            while let currentLine = terminal.getScrollInvariantLine(row: startRow),
+                  currentLine.isWrapped,
+                  terminal.getScrollInvariantLine(row: startRow - 1) != nil {
+                startRow -= 1
+            }
+
+            var endRow = scrollInvariantTappedRow
+            while let nextLine = terminal.getScrollInvariantLine(row: endRow + 1),
+                  nextLine.isWrapped {
+                endRow += 1
+            }
+
+            var snapshots: [TerminalRowSnapshot] = []
+            snapshots.reserveCapacity(endRow - startRow + 1)
+
+            for rowIndex in startRow...endRow {
+                guard let bufferLine = terminal.getScrollInvariantLine(row: rowIndex) else {
                     snapshots.append(TerminalRowSnapshot(text: "", isWrappedFromPrevious: false))
                     continue
                 }
-
-                let text = bufferLine.translateToString(trimRight: false)
-                var osc8Links: [Int: URL] = [:]
-                let colLimit = min(totalCols, bufferLine.count)
-                for col in 0..<colLimit {
-                    if let payload = bufferLine[col].getPayload() as? String,
-                       let url = WrappedURLDetector.parseOSC8Payload(payload) {
-                        osc8Links[col] = url
-                    }
-                }
-
                 snapshots.append(
-                    TerminalRowSnapshot(
-                        text: text,
-                        isWrappedFromPrevious: bufferLine.isWrapped,
-                        osc8Links: osc8Links
+                    makeRowSnapshot(
+                        from: bufferLine,
+                        terminal: terminal,
+                        totalCols: totalCols
                     )
                 )
             }
 
             if let match = WrappedURLDetector.detectURL(
                 in: snapshots,
-                tappedRow: tappedRow,
+                tappedRow: scrollInvariantTappedRow - startRow,
                 tappedColumn: tappedCol
             ) {
-                emitURLMatchIfNotDuplicate(match)
+                onURLTap(match)
             }
+        }
+
+        private func makeRowSnapshot(
+            from bufferLine: BufferLine,
+            terminal: Terminal,
+            totalCols: Int
+        ) -> TerminalRowSnapshot {
+            let colLimit = min(totalCols, bufferLine.count)
+            var rowText = ""
+            var charCount = 0
+            var columnToCharIndex: [Int] = []
+            columnToCharIndex.reserveCapacity(colLimit)
+            var osc8Payloads: [Int: String] = [:]
+
+            for col in 0..<colLimit {
+                let cell = bufferLine[col]
+                if let payload = cell.getPayload() as? String {
+                    osc8Payloads[col] = payload
+                }
+
+                if cell.width == 0 {
+                    columnToCharIndex.append(charCount > 0 ? charCount - 1 : -1)
+                    continue
+                }
+
+                let charIndex = charCount
+                let ch = terminal.getCharacter(for: cell)
+                rowText.append(ch == "\0" ? " " : ch)
+                charCount += 1
+                columnToCharIndex.append(charIndex)
+            }
+
+            return TerminalRowSnapshot(
+                text: rowText,
+                isWrappedFromPrevious: bufferLine.isWrapped,
+                columnToCharacterIndex: columnToCharIndex,
+                osc8Payloads: osc8Payloads
+            )
         }
 
         public func gestureRecognizer(
@@ -318,17 +374,6 @@ public struct SwiftTermHostView: UIViewRepresentable {
             shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
         ) -> Bool {
             true
-        }
-
-        private func emitURLMatchIfNotDuplicate(_ match: DetectedURLMatch) {
-            let now = Date()
-            if let last = lastEmittedURL,
-               last.url == match.url,
-               now.timeIntervalSince(last.timestamp) < 0.25 {
-                return
-            }
-            lastEmittedURL = (match.url, now)
-            onURLTap(match)
         }
 
         // MARK: - TerminalViewDelegate (nonisolated -> MainActor)
@@ -357,20 +402,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
 
         public nonisolated func scrolled(source: TerminalView, position: Double) {}
 
-        public nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
-            let sourceKind: DetectedURLMatch.Source = params.isEmpty ? .wrappedText : .osc8
-            Task { @MainActor [weak self] in
-                guard let url = URL(string: link), WrappedURLDetector.isAllowedWebURL(url) else {
-                    return
-                }
-                let match = DetectedURLMatch(
-                    url: url,
-                    displayString: url.absoluteString,
-                    source: sourceKind
-                )
-                self?.emitURLMatchIfNotDuplicate(match)
-            }
-        }
+        public nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
 
         public nonisolated func bell(source: TerminalView) {}
 

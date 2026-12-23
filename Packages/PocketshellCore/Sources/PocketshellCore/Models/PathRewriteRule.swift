@@ -43,8 +43,11 @@ public struct PathRewriteRule: Codable, Hashable, Sendable {
             return normalizedPTYPrefix.isEmpty ? "/" : normalizedPTYPrefix
         }
 
-        let cleanRemainder = remainder.hasPrefix("/") ? String(remainder.dropFirst()) : remainder
-        if normalizedPTYPrefix.isEmpty {
+        let cleanRemainder = String(remainder.drop(while: { $0 == "/" }))
+        if cleanRemainder.isEmpty {
+            return normalizedPTYPrefix.isEmpty ? "/" : normalizedPTYPrefix
+        }
+        if normalizedPTYPrefix.isEmpty || normalizedPTYPrefix == "/" {
             return "/" + cleanRemainder
         }
         return normalizedPTYPrefix + "/" + cleanRemainder
@@ -87,7 +90,7 @@ public struct PathRewriteRule: Codable, Hashable, Sendable {
         }
 
         guard matches else { return nil }
-        if tail.isEmpty || tail.hasPrefix("/") {
+        if prefix == "/" || tail.isEmpty || tail.hasPrefix("/") {
             return tail
         }
         return nil
@@ -118,6 +121,41 @@ public enum POSIXShellEscaper {
         let isStrictlySafe = path.utf8.allSatisfy { safeASCII.contains($0) }
         if isStrictlySafe {
             return path + suffix
+        }
+
+        let containsControl = path.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return v < 0x20 || (0x7F...0x9F).contains(v) || v == 0x2028 || v == 0x2029
+        }
+        if containsControl {
+            var out = "$'"
+            for scalar in path.unicodeScalars {
+                let v = scalar.value
+                switch v {
+                case 0x07: out.append("\\a")
+                case 0x08: out.append("\\b")
+                case 0x09: out.append("\\t")
+                case 0x0A: out.append("\\n")
+                case 0x0B: out.append("\\v")
+                case 0x0C: out.append("\\f")
+                case 0x0D: out.append("\\r")
+                case 0x27: out.append("\\'")
+                case 0x5C: out.append("\\\\")
+                default:
+                    if v < 0x20 || (0x7F...0x9F).contains(v) || v == 0x2028 || v == 0x2029 {
+                        for byte in String(scalar).utf8 {
+                            let d2 = (byte >> 6) & 7
+                            let d1 = (byte >> 3) & 7
+                            let d0 = byte & 7
+                            out.append("\\\(d2)\(d1)\(d0)")
+                        }
+                    } else {
+                        out.unicodeScalars.append(scalar)
+                    }
+                }
+            }
+            out.append("'")
+            return out + suffix
         }
 
         let escaped = path.replacingOccurrences(of: "'", with: "'\\''")

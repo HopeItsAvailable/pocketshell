@@ -63,10 +63,8 @@ public struct GeneratedSSHKeyPair: Equatable, Hashable, Sendable {
 public enum ImportedKeyFormat: String, Codable, Equatable, Hashable, Sendable {
     case openSSHEd25519
     case openSSHRSA
-    case openSSHECDSA
     case pemECDSA
     case pemPKCS8Ed25519
-    case pemRSA
 }
 
 /// Metadata returned when importing a private key into the Keychain.
@@ -190,7 +188,9 @@ public enum PrivateKeyParser {
                 return (normalized, .openSSHRSA)
 
             case .ecdsaP256, .ecdsaP384, .ecdsaP521:
-                return (normalized, .openSSHECDSA)
+                throw HostStoreError.invalidPrivateKey(
+                    "OpenSSH ECDSA keys ('\(detectedType.rawValue)') are not supported. Use an OpenSSH Ed25519/RSA key or PEM ECDSA/Ed25519 key."
+                )
 
             default:
                 throw HostStoreError.invalidPrivateKey("Unsupported OpenSSH key type '\(detectedType.rawValue)'.")
@@ -224,20 +224,15 @@ public enum PrivateKeyParser {
 
         if normalized.hasPrefix("-----BEGIN RSA PRIVATE KEY-----") &&
             normalized.hasSuffix("-----END RSA PRIVATE KEY-----") {
-            guard let der = extractPEMBody(
-                normalized,
-                header: "-----BEGIN RSA PRIVATE KEY-----",
-                footer: "-----END RSA PRIVATE KEY-----"
-            ), der.first == 0x30, der.count >= 32 else {
-                throw HostStoreError.invalidPrivateKey("Malformed RSA PEM private key.")
-            }
-            return (normalized, .pemRSA)
+            throw HostStoreError.invalidPrivateKey(
+                "PKCS#1 RSA PEM keys are not supported. Convert to OpenSSH format or import an Ed25519 key."
+            )
         }
 
         throw HostStoreError.invalidPrivateKey("Unrecognized private key header. Expected OpenSSH or PEM format.")
     }
 
-    /// Extracts an Ed25519 `Curve25519.Signing.PrivateKey` from a standard PKCS#8 PEM (`OID 1.3.101.112`).
+    /// Extracts an Ed25519 `Curve25519.Signing.PrivateKey` from an RFC 5958 / RFC 8410 PKCS#8 PEM (`OID 1.3.101.112`), supporting both v1 and v2 encodings.
     public static func extractPKCS8Ed25519Key(fromPEM pem: String) throws -> Curve25519.Signing.PrivateKey {
         guard let der = extractPEMBody(
             pem,
@@ -247,34 +242,100 @@ public enum PrivateKeyParser {
             throw HostStoreError.invalidPrivateKey("Invalid PKCS#8 PEM base64 payload.")
         }
 
-        // Standard RFC 8410 PKCS#8 Ed25519 DER prefix (16 bytes) followed by 32-byte raw seed.
-        // 30 2e 02 01 00 30 05 06 03 2b 65 70 04 22 04 20 <32-byte seed>
-        let ed25519OID: [UInt8] = [0x06, 0x03, 0x2B, 0x65, 0x70]
         let bytes = Array(der)
-        guard bytes.count >= 48 else {
-            throw HostStoreError.invalidPrivateKey("PKCS#8 Ed25519 DER payload too short.")
+        var outerOffset = 0
+        guard let outer = readDERElement(from: bytes, at: &outerOffset),
+              outer.tag == 0x30,
+              outerOffset == bytes.count else {
+            throw HostStoreError.invalidPrivateKey("Malformed PKCS#8 DER envelope.")
         }
 
-        // Locate OID 1.3.101.112 and the inner OCTET STRING `04 20 <32 bytes>`
-        var oidFound = false
-        for idx in 0...(bytes.count - ed25519OID.count) {
-            if Array(bytes[idx..<(idx + ed25519OID.count)]) == ed25519OID {
-                oidFound = true
-                break
-            }
+        let sequenceBytes = Array(outer.content)
+        var offset = 0
+
+        guard let versionElement = readDERElement(from: sequenceBytes, at: &offset),
+              versionElement.tag == 0x02,
+              versionElement.content.count == 1,
+              let version = versionElement.content.first,
+              version == 0x00 || version == 0x01 else {
+            throw HostStoreError.invalidPrivateKey("Unsupported PKCS#8 version.")
         }
-        guard oidFound else {
+
+        guard let algorithmElement = readDERElement(from: sequenceBytes, at: &offset),
+              algorithmElement.tag == 0x30 else {
+            throw HostStoreError.invalidPrivateKey("Missing PKCS#8 AlgorithmIdentifier.")
+        }
+
+        let algBytes = Array(algorithmElement.content)
+        var algOffset = 0
+        let ed25519OIDValue: [UInt8] = [0x2B, 0x65, 0x70]
+        guard let oidElement = readDERElement(from: algBytes, at: &algOffset),
+              oidElement.tag == 0x06,
+              Array(oidElement.content) == ed25519OIDValue,
+              algOffset == algBytes.count else {
             throw HostStoreError.invalidPrivateKey("PKCS#8 key does not contain Ed25519 OID.")
         }
 
-        // Inner private key OCTET STRING of length 32 (`0x04, 0x20`) at the tail
-        let seedStart = bytes.count - 32
-        guard seedStart >= 2, bytes[seedStart - 2] == 0x04, bytes[seedStart - 1] == 0x20 else {
+        guard let privateKeyElement = readDERElement(from: sequenceBytes, at: &offset),
+              privateKeyElement.tag == 0x04 else {
+            throw HostStoreError.invalidPrivateKey("PKCS#8 Ed25519 key missing privateKey OCTET STRING.")
+        }
+
+        let innerBytes = Array(privateKeyElement.content)
+        var innerOffset = 0
+        guard let seedElement = readDERElement(from: innerBytes, at: &innerOffset),
+              seedElement.tag == 0x04,
+              seedElement.content.count == 32,
+              innerOffset == innerBytes.count else {
             throw HostStoreError.invalidPrivateKey("PKCS#8 Ed25519 key missing 32-byte seed.")
         }
 
-        let seed = Data(bytes[seedStart..<bytes.count])
-        return try Curve25519.Signing.PrivateKey(rawRepresentation: seed)
+        if offset < sequenceBytes.count {
+            guard version == 0x01 else {
+                throw HostStoreError.invalidPrivateKey("Unexpected trailing bytes in PKCS#8 v1 Ed25519 key.")
+            }
+            while offset < sequenceBytes.count {
+                guard let trailing = readDERElement(from: sequenceBytes, at: &offset),
+                      trailing.tag == 0xA0 || trailing.tag == 0x81 || trailing.tag == 0xA1 else {
+                    throw HostStoreError.invalidPrivateKey("Malformed optional field in PKCS#8 v2 Ed25519 key.")
+                }
+            }
+        }
+
+        return try Curve25519.Signing.PrivateKey(rawRepresentation: Data(seedElement.content))
+    }
+
+    private static func readDERElement(
+        from bytes: [UInt8],
+        at offset: inout Int
+    ) -> (tag: UInt8, content: ArraySlice<UInt8>)? {
+        guard offset < bytes.count else { return nil }
+        let tag = bytes[offset]
+        offset += 1
+        guard offset < bytes.count else { return nil }
+        let firstLengthByte = bytes[offset]
+        offset += 1
+
+        let length: Int
+        if firstLengthByte & 0x80 == 0 {
+            length = Int(firstLengthByte)
+        } else {
+            let countBytes = Int(firstLengthByte & 0x7F)
+            guard countBytes > 0, countBytes <= 4, offset + countBytes <= bytes.count else {
+                return nil
+            }
+            var decoded = 0
+            for _ in 0..<countBytes {
+                decoded = (decoded << 8) | Int(bytes[offset])
+                offset += 1
+            }
+            length = decoded
+        }
+
+        guard length >= 0, offset + length <= bytes.count else { return nil }
+        let content = bytes[offset..<(offset + length)]
+        offset += length
+        return (tag, content)
     }
 
     private static func extractPEMBody(_ pem: String, header: String, footer: String) -> Data? {
@@ -392,20 +453,22 @@ public final class KeychainHostStore: HostStoreProtocol {
         )
         let fingerprint = OpenSSHPublicKeyFormatter.sha256Fingerprint(of: wireBlob)
 
-        try backend.save(
-            privateKey.rawRepresentation,
-            service: ServiceNamespace.privateKeys,
-            account: keyID
-        )
-        try backend.save(
-            Data(openSSHPublicKey.utf8),
-            service: ServiceNamespace.publicKeys,
-            account: keyID
-        )
-        try backend.delete(
-            service: ServiceNamespace.keyPassphrases,
-            account: keyID
-        )
+        try mutationLock.withLock {
+            try backend.save(
+                privateKey.rawRepresentation,
+                service: ServiceNamespace.privateKeys,
+                account: keyID
+            )
+            try backend.save(
+                Data(openSSHPublicKey.utf8),
+                service: ServiceNamespace.publicKeys,
+                account: keyID
+            )
+            try backend.delete(
+                service: ServiceNamespace.keyPassphrases,
+                account: keyID
+            )
+        }
 
         return GeneratedSSHKeyPair(
             keyID: keyID,
@@ -415,21 +478,27 @@ public final class KeychainHostStore: HostStoreProtocol {
     }
 
     public func loadOpenSSHPublicKey(keyID: String) throws -> String? {
-        guard let data = try backend.load(service: ServiceNamespace.publicKeys, account: keyID) else {
-            return nil
+        try mutationLock.withLock {
+            guard let data = try backend.load(service: ServiceNamespace.publicKeys, account: keyID) else {
+                return nil
+            }
+            return String(data: data, encoding: .utf8)
         }
-        return String(data: data, encoding: .utf8)
     }
 
     public func loadPrivateKeyMaterial(keyID: String) throws -> Data? {
-        try backend.load(service: ServiceNamespace.privateKeys, account: keyID)
+        try mutationLock.withLock {
+            try backend.load(service: ServiceNamespace.privateKeys, account: keyID)
+        }
     }
 
     public func loadPrivateKeyPassphrase(keyID: String) throws -> String? {
-        guard let data = try backend.load(service: ServiceNamespace.keyPassphrases, account: keyID) else {
-            return nil
+        try mutationLock.withLock {
+            guard let data = try backend.load(service: ServiceNamespace.keyPassphrases, account: keyID) else {
+                return nil
+            }
+            return String(data: data, encoding: .utf8)
         }
-        return String(data: data, encoding: .utf8)
     }
 
     public func importPrivateKey(
@@ -439,51 +508,68 @@ public final class KeychainHostStore: HostStoreProtocol {
     ) throws -> ImportedSSHKey {
         let validated = try PrivateKeyParser.validate(pemOrOpenSSH, passphrase: passphrase)
 
-        try backend.save(
-            Data(validated.normalized.utf8),
-            service: ServiceNamespace.privateKeys,
-            account: keyID
-        )
-
-        if let passphrase, !passphrase.isEmpty {
-            try backend.save(
-                Data(passphrase.utf8),
-                service: ServiceNamespace.keyPassphrases,
-                account: keyID
-            )
-        } else {
-            try backend.delete(
-                service: ServiceNamespace.keyPassphrases,
-                account: keyID
-            )
-        }
-
-        // Derive OpenSSH public key if the imported key is an Ed25519 key
         let decryptionData = passphrase.flatMap { $0.isEmpty ? nil : Data($0.utf8) }
+        let derivedPublicKey: String?
         if validated.format == .openSSHEd25519,
            let edKey = try? Curve25519.Signing.PrivateKey(
                sshEd25519: validated.normalized,
                decryptionKey: decryptionData
            ) {
-            let pub = OpenSSHPublicKeyFormatter.formatEd25519(
+            derivedPublicKey = OpenSSHPublicKeyFormatter.formatEd25519(
                 publicKeyRawRepresentation: edKey.publicKey.rawRepresentation
             )
-            try backend.save(Data(pub.utf8), service: ServiceNamespace.publicKeys, account: keyID)
         } else if validated.format == .pemPKCS8Ed25519,
                   let edKey = try? PrivateKeyParser.extractPKCS8Ed25519Key(fromPEM: validated.normalized) {
-            let pub = OpenSSHPublicKeyFormatter.formatEd25519(
+            derivedPublicKey = OpenSSHPublicKeyFormatter.formatEd25519(
                 publicKeyRawRepresentation: edKey.publicKey.rawRepresentation
             )
-            try backend.save(Data(pub.utf8), service: ServiceNamespace.publicKeys, account: keyID)
+        } else {
+            derivedPublicKey = nil
+        }
+
+        try mutationLock.withLock {
+            try backend.save(
+                Data(validated.normalized.utf8),
+                service: ServiceNamespace.privateKeys,
+                account: keyID
+            )
+
+            if let passphrase, !passphrase.isEmpty {
+                try backend.save(
+                    Data(passphrase.utf8),
+                    service: ServiceNamespace.keyPassphrases,
+                    account: keyID
+                )
+            } else {
+                try backend.delete(
+                    service: ServiceNamespace.keyPassphrases,
+                    account: keyID
+                )
+            }
+
+            if let derivedPublicKey {
+                try backend.save(
+                    Data(derivedPublicKey.utf8),
+                    service: ServiceNamespace.publicKeys,
+                    account: keyID
+                )
+            } else {
+                try backend.delete(
+                    service: ServiceNamespace.publicKeys,
+                    account: keyID
+                )
+            }
         }
 
         return ImportedSSHKey(keyID: keyID, format: validated.format)
     }
 
     public func deleteKey(keyID: String) throws {
-        try backend.delete(service: ServiceNamespace.privateKeys, account: keyID)
-        try backend.delete(service: ServiceNamespace.publicKeys, account: keyID)
-        try backend.delete(service: ServiceNamespace.keyPassphrases, account: keyID)
+        try mutationLock.withLock {
+            try backend.delete(service: ServiceNamespace.privateKeys, account: keyID)
+            try backend.delete(service: ServiceNamespace.publicKeys, account: keyID)
+            try backend.delete(service: ServiceNamespace.keyPassphrases, account: keyID)
+        }
     }
 
     // MARK: - Passwords

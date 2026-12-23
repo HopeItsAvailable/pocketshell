@@ -4,19 +4,13 @@ import Security
 
 /// Errors raised by Keychain storage backends.
 public enum KeychainError: Error, Equatable, LocalizedError, Sendable {
-    case itemNotFound
     case unexpectedData
-    case duplicateItem
     case osStatus(Int32)
 
     public var errorDescription: String? {
         switch self {
-        case .itemNotFound:
-            return "Keychain item not found."
         case .unexpectedData:
             return "Keychain returned unexpected data."
-        case .duplicateItem:
-            return "Keychain item already exists."
         case .osStatus(let status):
             return "Keychain operation failed with OSStatus \(status)."
         }
@@ -28,7 +22,6 @@ public protocol KeychainBackendProtocol: Sendable {
     func save(_ data: Data, service: String, account: String) throws
     func load(service: String, account: String) throws -> Data?
     func delete(service: String, account: String) throws
-    func allAccounts(service: String) throws -> [String]
 }
 
 /// Production iOS Keychain backend using standard `kSecClassGenericPassword`.
@@ -103,28 +96,6 @@ public struct SecurityKeychainBackend: KeychainBackendProtocol {
             throw KeychainError.osStatus(status)
         }
     }
-
-    public func allAccounts(service: String) throws -> [String] {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-            kSecReturnAttributes as String: true
-        ]
-
-        var result: CFTypeRef?
-        let status = SecItemCopyMatching(query as CFDictionary, &result)
-        if status == errSecItemNotFound {
-            return []
-        }
-        guard status == errSecSuccess else {
-            throw KeychainError.osStatus(status)
-        }
-        guard let items = result as? [[String: Any]] else {
-            throw KeychainError.unexpectedData
-        }
-        return items.compactMap { $0[kSecAttrAccount as String] as? String }
-    }
 }
 
 /// Thread-safe in-memory Keychain backend for unit tests.
@@ -150,12 +121,6 @@ public final class InMemoryKeychainBackend: KeychainBackendProtocol {
     public func delete(service: String, account: String) throws {
         storage.withLock { map in
             map[service]?.removeValue(forKey: account)
-        }
-    }
-
-    public func allAccounts(service: String) throws -> [String] {
-        storage.withLock { map in
-            Array((map[service] ?? [:]).keys).sorted()
         }
     }
 }

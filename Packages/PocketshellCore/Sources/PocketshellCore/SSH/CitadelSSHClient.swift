@@ -6,7 +6,7 @@ import NIOCore
 import os
 
 /// Errors raised by `CitadelSSHClient` during SSH connection, PTY I/O, or SFTP uploads.
-public enum CitadelSSHError: Error, LocalizedError, Sendable {
+public enum CitadelSSHError: Error, Equatable, LocalizedError, Sendable {
     case notConnected
     case ptyNotReady
     case missingCredential(String)
@@ -32,8 +32,36 @@ public enum CitadelSSHError: Error, LocalizedError, Sendable {
     }
 }
 
-/// Pure helper for building SFTP remote paths and `mkdir -p` ancestor directory lists.
+/// Pure helper for validating and building SFTP remote paths and `mkdir -p` ancestor directory lists.
 public enum RemotePathBuilder {
+    /// Validates a single SFTP upload filename, rejecting path separators, `.`/`..`, NUL, and control characters.
+    public static func validateFilename(_ filename: String) throws -> String {
+        guard !containsControlCharacters(filename) else {
+            throw CitadelSSHError.invalidRemotePath(filename)
+        }
+        let trimmed = filename.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard !trimmed.isEmpty,
+              trimmed != ".",
+              trimmed != "..",
+              !trimmed.contains("/"),
+              !trimmed.contains("\\") else {
+            throw CitadelSSHError.invalidRemotePath(filename)
+        }
+        return trimmed
+    }
+
+    /// Validates an SFTP target directory path against control characters and emptiness.
+    public static func validateDirectory(_ directory: String) throws -> String {
+        guard !containsControlCharacters(directory) else {
+            throw CitadelSSHError.invalidRemotePath(directory)
+        }
+        let trimmed = directory.trimmingCharacters(in: CharacterSet(charactersIn: " "))
+        guard !trimmed.isEmpty else {
+            throw CitadelSSHError.invalidRemotePath(directory)
+        }
+        return trimmed
+    }
+
     /// Joins a remote directory and filename using `/` while preserving Windows drive prefixes (`C:/...`).
     public static func join(directory: String, filename: String) -> String {
         let normalizedDir = directory
@@ -46,13 +74,17 @@ public enum RemotePathBuilder {
         guard !normalizedDir.isEmpty else {
             return cleanFile
         }
-        if normalizedDir == "/" {
-            return "/\(cleanFile)"
-        }
 
         var trimmedDir = normalizedDir
         while trimmedDir.count > 1 && trimmedDir.hasSuffix("/") {
             trimmedDir.removeLast()
+        }
+
+        if trimmedDir == "/" {
+            return cleanFile.isEmpty ? "/" : "/\(cleanFile)"
+        }
+        if cleanFile.isEmpty {
+            return trimmedDir
         }
         return "\(trimmedDir)/\(cleanFile)"
     }
@@ -70,7 +102,16 @@ public enum RemotePathBuilder {
             return trimmedHome
         }
         if trimmed.hasPrefix("~/") {
-            return "\(trimmedHome)/\(trimmed.dropFirst(2))"
+            let remainder = String(trimmed.dropFirst(2))
+                .replacingOccurrences(of: "\\", with: "/")
+                .drop(while: { $0 == "/" })
+            if remainder.isEmpty {
+                return trimmedHome
+            }
+            if trimmedHome == "/" {
+                return "/\(remainder)"
+            }
+            return "\(trimmedHome)/\(remainder)"
         }
         return trimmed.replacingOccurrences(of: "\\", with: "/")
     }
@@ -82,7 +123,7 @@ public enum RemotePathBuilder {
             .replacingOccurrences(of: "\\", with: "/")
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        guard !normalized.isEmpty, normalized != "/" else {
+        guard !normalized.isEmpty else {
             return []
         }
 
@@ -91,7 +132,10 @@ public enum RemotePathBuilder {
             trimmed.removeLast()
         }
 
-        // Check for Windows drive prefix such as "C:/Users/HaMik/.term-uploads"
+        guard trimmed != "/" else {
+            return []
+        }
+
         let chars = Array(trimmed)
         if chars.count >= 2 && chars[0].isLetter && chars[0].isASCII && chars[1] == ":" {
             let drivePrefix = String(chars[0...1])
@@ -119,6 +163,94 @@ public enum RemotePathBuilder {
             ancestors.append(current)
         }
         return ancestors
+    }
+
+    private static func containsControlCharacters(_ value: String) -> Bool {
+        value.unicodeScalars.contains { scalar in
+            let v = scalar.value
+            return v <= 0x1F || (0x7F...0x9F).contains(v) || v == 0x2028 || v == 0x2029
+        }
+    }
+}
+
+/// Runs an asynchronous liveness probe with a strict timeout without waiting on a hung probe task.
+public enum LivenessProbe {
+    public static func run(
+        timeout: Duration,
+        operation: @escaping @Sendable () async -> Bool
+    ) async -> Bool {
+        guard !Task.isCancelled else { return false }
+
+        struct State: Sendable {
+            var continuation: CheckedContinuation<Bool, Never>?
+            var resolvedResult: Bool?
+            var probeTask: Task<Void, Never>?
+            var timeoutTask: Task<Void, Never>?
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: State())
+
+        let resolve: @Sendable (Bool) -> Void = { result in
+            let actions = state.withLock { s -> (CheckedContinuation<Bool, Never>?, Task<Void, Never>?, Task<Void, Never>?) in
+                guard s.resolvedResult == nil else {
+                    return (nil, nil, nil)
+                }
+                s.resolvedResult = result
+                let cont = s.continuation
+                s.continuation = nil
+                let probe = s.probeTask
+                let timer = s.timeoutTask
+                s.probeTask = nil
+                s.timeoutTask = nil
+                return (cont, probe, timer)
+            }
+            actions.1?.cancel()
+            actions.2?.cancel()
+            actions.0?.resume(returning: result)
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediateResult = state.withLock { s -> Bool? in
+                    if let resolved = s.resolvedResult {
+                        return resolved
+                    }
+                    s.continuation = continuation
+                    return nil
+                }
+                if let immediateResult {
+                    continuation.resume(returning: immediateResult)
+                    return
+                }
+
+                let probeTask = Task {
+                    let alive = await operation()
+                    resolve(alive)
+                }
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                        resolve(false)
+                    } catch {
+                    }
+                }
+
+                let shouldCancel = state.withLock { s -> Bool in
+                    if s.resolvedResult != nil {
+                        return true
+                    }
+                    s.probeTask = probeTask
+                    s.timeoutTask = timeoutTask
+                    return false
+                }
+                if shouldCancel {
+                    probeTask.cancel()
+                    timeoutTask.cancel()
+                }
+            }
+        } onCancel: {
+            resolve(false)
+        }
     }
 }
 
@@ -170,6 +302,40 @@ private enum ResolvedSSHCredential: Sendable {
     }
 }
 
+private struct TOFUHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDelegate, Sendable {
+    let hostname: String
+    let port: Int
+    let verifier: TOFUHostKeyVerifier
+
+    func validateHostKey(
+        hostKey: NIOSSHPublicKey,
+        validationCompletePromise: EventLoopPromise<Void>
+    ) {
+        var buffer = ByteBuffer()
+        hostKey.write(to: &buffer)
+        let wireData = Data(buffer.readableBytesView)
+        let openSSHString = String(openSSHPublicKey: hostKey)
+        let algorithm = openSSHString
+            .split(separator: " ", maxSplits: 1)
+            .first
+            .map(String.init) ?? "unknown"
+
+        Task {
+            do {
+                try await verifier.verify(
+                    hostname: hostname,
+                    port: port,
+                    algorithm: algorithm,
+                    publicKeyWireData: wireData
+                )
+                validationCompletePromise.succeed(())
+            } catch {
+                validationCompletePromise.fail(error)
+            }
+        }
+    }
+}
+
 /// Box isolating Citadel's pre-Swift-6 `SSHClient` reference across async tasks.
 private final class SSHClientBox: @unchecked Sendable {
     let client: SSHClient
@@ -189,6 +355,7 @@ private struct TTYStdinWriterBox: @unchecked Sendable {
 /// Pure-Swift SwiftNIO SSH2 PTY + SFTP transport backed by `Citadel`.
 public final class CitadelSSHClient: TerminalTransportProtocol {
     public static let defaultKeepaliveInterval: Duration = .seconds(15)
+    public static let defaultLivenessProbeTimeout: Duration = .seconds(3)
     fileprivate static let sftpUploadChunkSize = 32_000
 
     public var handlesStartupCommandInternally: Bool { true }
@@ -200,17 +367,24 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
     private let outputContinuation: AsyncStream<Data>.Continuation
 
     private let hostStore: any HostStoreProtocol
-    private let hostKeyValidator: SSHHostKeyValidator
+    private let knownHostsStore: any KnownHostsStoreProtocol
+    private let hostKeyValidator: SSHHostKeyValidator?
+    private let onHostKeyChallenge: HostKeyChallengeHandler?
     private let keepaliveInterval: Duration
     private let internalState: InternalState
 
     public init(
         hostStore: any HostStoreProtocol = KeychainHostStore(),
-        hostKeyValidator: SSHHostKeyValidator = .acceptAnything(),
-        keepaliveInterval: Duration = CitadelSSHClient.defaultKeepaliveInterval
+        knownHostsStore: any KnownHostsStoreProtocol = KeychainKnownHostsStore(),
+        hostKeyValidator: SSHHostKeyValidator? = nil,
+        onHostKeyChallenge: HostKeyChallengeHandler? = nil,
+        keepaliveInterval: Duration = CitadelSSHClient.defaultKeepaliveInterval,
+        livenessProbeTimeout: Duration = CitadelSSHClient.defaultLivenessProbeTimeout
     ) {
         self.hostStore = hostStore
+        self.knownHostsStore = knownHostsStore
         self.hostKeyValidator = hostKeyValidator
+        self.onHostKeyChallenge = onHostKeyChallenge
         self.keepaliveInterval = keepaliveInterval
 
         let statePair = AsyncStream.makeStream(
@@ -229,7 +403,8 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
 
         self.internalState = InternalState(
             stateContinuation: statePair.continuation,
-            outputContinuation: outputPair.continuation
+            outputContinuation: outputPair.continuation,
+            livenessProbeTimeout: livenessProbeTimeout
         )
     }
 
@@ -249,14 +424,36 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
     }
 
     public func connect(to profile: HostProfile, initialSize: TerminalSize) async throws {
-        let credential = try resolveCredential(for: profile)
-        // Validate credential parsing up front before opening TCP socket
-        _ = try credential.makeAuthenticationMethod()
+        let credential: ResolvedSSHCredential
+        do {
+            credential = try resolveCredential(for: profile)
+            _ = try credential.makeAuthenticationMethod()
+        } catch {
+            await internalState.disconnectAndFail(error.localizedDescription)
+            throw error
+        }
+
+        let effectiveValidator: SSHHostKeyValidator
+        if let hostKeyValidator {
+            effectiveValidator = hostKeyValidator
+        } else {
+            let verifier = TOFUHostKeyVerifier(
+                store: knownHostsStore,
+                challengeHandler: onHostKeyChallenge
+            )
+            effectiveValidator = .custom(
+                TOFUHostKeyValidatorDelegate(
+                    hostname: profile.hostname,
+                    port: profile.port,
+                    verifier: verifier
+                )
+            )
+        }
 
         try await internalState.connect(
             profile: profile,
             credential: credential,
-            hostKeyValidator: hostKeyValidator,
+            hostKeyValidator: effectiveValidator,
             initialSize: initialSize,
             keepaliveInterval: keepaliveInterval
         )
@@ -304,17 +501,10 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
             guard let material = try hostStore.loadPrivateKeyMaterial(keyID: keyID) else {
                 throw CitadelSSHError.missingCredential("No generated Ed25519 key stored for '\(keyID)'.")
             }
-            if material.count == 32 {
-                return .ed25519Raw(username: profile.username, rawRepresentation: material)
+            guard material.count == 32 else {
+                throw CitadelSSHError.unsupportedPrivateKey("Unrecognized generated key material for '\(keyID)'.")
             }
-            if let keyString = String(data: material, encoding: .utf8) {
-                return .openSSHEd25519(
-                    username: profile.username,
-                    keyString: keyString,
-                    decryptionKey: nil
-                )
-            }
-            throw CitadelSSHError.unsupportedPrivateKey("Unrecognized generated key material for '\(keyID)'.")
+            return .ed25519Raw(username: profile.username, rawRepresentation: material)
 
         case .importedPrivateKey(let keyID):
             guard let material = try hostStore.loadPrivateKeyMaterial(keyID: keyID),
@@ -355,10 +545,6 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
                     return .pemP521(username: profile.username, pem: validated.normalized)
                 }
                 throw CitadelSSHError.unsupportedPrivateKey("Unsupported ECDSA curve.")
-            case .openSSHECDSA, .pemRSA:
-                throw CitadelSSHError.unsupportedPrivateKey(
-                    "Key format '\(validated.format.rawValue)' requires conversion to OpenSSH Ed25519/RSA or PEM ECDSA for Citadel authentication."
-                )
             }
         }
     }
@@ -368,23 +554,51 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
 
 private actor InternalState {
     private(set) var currentState: SessionState = .disconnected
+    private var sessionID: UInt64 = 0
+    private let activeSessionIDBox = OSAllocatedUnfairLock<UInt64>(initialState: 0)
     private var clientBox: SSHClientBox?
     private var stdinWriterBox: TTYStdinWriterBox?
     private var activeProfile: HostProfile?
     private var currentSize: TerminalSize = .defaultSize
+    private var appliedPTYSize: TerminalSize?
     private var ptyTask: Task<Void, Never>?
     private var keepaliveTask: Task<Void, Never>?
-    private var isUserInitiatedDisconnect = false
+    private var inFlightProbe: (sessionID: UInt64, task: Task<Bool, Never>)?
+    private var outboundTailTask: Task<Void, Never>?
 
     private let stateContinuation: AsyncStream<SessionState>.Continuation
     private let outputContinuation: AsyncStream<Data>.Continuation
+    private let livenessProbeTimeout: Duration
 
     init(
         stateContinuation: AsyncStream<SessionState>.Continuation,
-        outputContinuation: AsyncStream<Data>.Continuation
+        outputContinuation: AsyncStream<Data>.Continuation,
+        livenessProbeTimeout: Duration
     ) {
         self.stateContinuation = stateContinuation
         self.outputContinuation = outputContinuation
+        self.livenessProbeTimeout = livenessProbeTimeout
+    }
+
+    private func bumpSessionID() -> UInt64 {
+        sessionID &+= 1
+        activeSessionIDBox.withLock { $0 = sessionID }
+        return sessionID
+    }
+
+    private func tearDownCurrentSessionSync() -> SSHClientBox? {
+        keepaliveTask?.cancel()
+        keepaliveTask = nil
+        ptyTask?.cancel()
+        ptyTask = nil
+        inFlightProbe?.task.cancel()
+        inFlightProbe = nil
+        outboundTailTask = nil
+        stdinWriterBox = nil
+        appliedPTYSize = nil
+        let existingBox = clientBox
+        clientBox = nil
+        return existingBox
     }
 
     func setState(_ newState: SessionState) {
@@ -392,9 +606,14 @@ private actor InternalState {
         stateContinuation.yield(newState)
     }
 
-    func isConnectionAlive() -> Bool {
-        guard let clientBox else { return false }
-        return clientBox.client.isConnected && stdinWriterBox != nil && currentState.isConnected
+    func isConnectionAlive() async -> Bool {
+        guard let clientBox,
+              clientBox.client.isConnected,
+              stdinWriterBox != nil,
+              currentState.isConnected else {
+            return false
+        }
+        return await performLivenessProbe(for: sessionID)
     }
 
     func connect(
@@ -404,9 +623,19 @@ private actor InternalState {
         initialSize: TerminalSize,
         keepaliveInterval: Duration
     ) async throws {
-        await disconnect()
-        isUserInitiatedDisconnect = false
+        let mySessionID = bumpSessionID()
+        let previousBox = tearDownCurrentSessionSync()
+        activeProfile = profile
+        currentSize = initialSize
         setState(.connecting)
+
+        if let previousBox {
+            try? await previousBox.client.close()
+        }
+
+        guard self.sessionID == mySessionID else {
+            throw CancellationError()
+        }
 
         var settings = SSHClientSettings(
             host: profile.hostname,
@@ -425,45 +654,59 @@ private actor InternalState {
             let sshClient = try await SSHClient.connect(to: settings)
             connectedBox = SSHClientBox(sshClient)
         } catch {
-            setState(.failed(error.localizedDescription))
+            if self.sessionID == mySessionID {
+                setState(.failed(error.localizedDescription))
+            }
             throw error
+        }
+
+        guard self.sessionID == mySessionID else {
+            try? await connectedBox.client.close()
+            throw CancellationError()
         }
 
         connectedBox.client.onDisconnect { [weak self] in
             Task {
-                await self?.handleTransportDisconnect()
+                await self?.handleTransportDisconnect(for: mySessionID)
             }
         }
 
         self.clientBox = connectedBox
-        self.activeProfile = profile
-        self.currentSize = initialSize
 
         do {
             try await startPTYAndWaitUntilReady(
+                sessionID: mySessionID,
                 clientBox: connectedBox,
                 profile: profile,
-                initialSize: initialSize,
                 keepaliveInterval: keepaliveInterval
             )
         } catch {
-            await disconnect()
-            setState(.failed(error.localizedDescription))
+            if self.sessionID == mySessionID {
+                _ = bumpSessionID()
+                let staleBox = tearDownCurrentSessionSync()
+                setState(.failed(error.localizedDescription))
+                if let staleBox {
+                    try? await staleBox.client.close()
+                }
+            } else {
+                try? await connectedBox.client.close()
+            }
             throw error
         }
     }
 
     private func startPTYAndWaitUntilReady(
+        sessionID mySessionID: UInt64,
         clientBox: SSHClientBox,
         profile: HostProfile,
-        initialSize: TerminalSize,
         keepaliveInterval: Duration
     ) async throws {
+        let requestedSize = currentSize
         let ptyRequest = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
             term: "xterm-256color",
-            terminalCharacterWidth: initialSize.cols,
-            terminalRowHeight: initialSize.rows,
+            terminalCharacterWidth: requestedSize.cols,
+            terminalRowHeight: requestedSize.rows,
             terminalPixelWidth: 0,
             terminalPixelHeight: 0,
             terminalModes: SSHTerminalModes([:])
@@ -484,6 +727,9 @@ private actor InternalState {
                 readyContinuation.resume(with: result)
             }
 
+            let sessionBox = self.activeSessionIDBox
+            let outputStreamContinuation = self.outputContinuation
+
             self.ptyTask = Task { [weak self] in
                 guard let self else {
                     completeReady(.failure(CitadelSSHError.notConnected))
@@ -491,70 +737,124 @@ private actor InternalState {
                 }
                 do {
                     try await clientBox.client.withPTY(ptyRequest) { inbound, outbound in
-                        await self.markPTYReady(
-                            outboundBox: TTYStdinWriterBox(outbound),
-                            keepaliveInterval: keepaliveInterval
-                        )
-                        completeReady(.success(()))
+                        var appliedSize = requestedSize
+                        var ptyReady = false
+                        while !ptyReady {
+                            switch await self.tryMarkPTYReady(
+                                sessionID: mySessionID,
+                                outboundBox: TTYStdinWriterBox(outbound),
+                                appliedSize: appliedSize,
+                                keepaliveInterval: keepaliveInterval
+                            ) {
+                            case .ready:
+                                ptyReady = true
+                            case .needsResize(let targetSize):
+                                try await outbound.changeSize(
+                                    cols: targetSize.cols,
+                                    rows: targetSize.rows,
+                                    pixelWidth: 0,
+                                    pixelHeight: 0
+                                )
+                                appliedSize = targetSize
+                            case .superseded:
+                                completeReady(.failure(CancellationError()))
+                                return
+                            }
+                        }
 
                         if let startupCommand, !startupCommand.isEmpty {
                             try await outbound.write(ByteBuffer(string: startupCommand + "\r"))
                         }
 
+                        completeReady(.success(()))
+
                         for try await output in inbound {
+                            guard sessionBox.withLock({ $0 }) == mySessionID else {
+                                break
+                            }
                             switch output {
                             case .stdout(let buffer), .stderr(let buffer):
                                 let bytes = Data(buffer.readableBytesView)
                                 if !bytes.isEmpty {
-                                    self.outputContinuation.yield(bytes)
+                                    outputStreamContinuation.yield(bytes)
                                 }
                             }
                         }
                     }
 
-                    completeReady(.success(()))
-                    await self.handlePTYEnded(error: nil)
+                    completeReady(.failure(CitadelSSHError.ptyNotReady))
+                    await self.handlePTYEnded(for: mySessionID, error: nil)
                 } catch {
                     completeReady(.failure(error))
-                    await self.handlePTYEnded(error: error)
+                    await self.handlePTYEnded(for: mySessionID, error: error)
                 }
             }
         }
     }
 
     func send(_ data: Data) async throws {
+        guard !data.isEmpty else { return }
         guard let writerBox = stdinWriterBox else {
             throw CitadelSSHError.ptyNotReady
         }
-        try await writerBox.writer.write(ByteBuffer(bytes: data))
+        let previous = outboundTailTask
+        let operationTask = Task<Void, Error> {
+            _ = await previous?.result
+            try await writerBox.writer.write(ByteBuffer(bytes: data))
+        }
+        outboundTailTask = Task { _ = await operationTask.result }
+        try await operationTask.value
     }
 
     func resize(to size: TerminalSize) async throws {
         currentSize = size
         guard let writerBox = stdinWriterBox else { return }
-        try await writerBox.writer.changeSize(
-            cols: size.cols,
-            rows: size.rows,
-            pixelWidth: 0,
-            pixelHeight: 0
-        )
+        guard appliedPTYSize != size else { return }
+        let mySessionID = sessionID
+        appliedPTYSize = size
+        let previous = outboundTailTask
+        let operationTask = Task<Void, Error> {
+            _ = await previous?.result
+            try await writerBox.writer.changeSize(
+                cols: size.cols,
+                rows: size.rows,
+                pixelWidth: 0,
+                pixelHeight: 0
+            )
+        }
+        outboundTailTask = Task { _ = await operationTask.result }
+        do {
+            try await operationTask.value
+        } catch {
+            if self.sessionID == mySessionID && self.appliedPTYSize == size {
+                self.appliedPTYSize = nil
+            }
+            throw error
+        }
     }
 
     func disconnect() async {
-        isUserInitiatedDisconnect = true
-        keepaliveTask?.cancel()
-        keepaliveTask = nil
-        ptyTask?.cancel()
-        ptyTask = nil
-        stdinWriterBox = nil
-
-        if let existingBox = clientBox {
-            clientBox = nil
-            try? await existingBox.client.close()
-        }
+        _ = bumpSessionID()
+        let existingBox = tearDownCurrentSessionSync()
+        activeProfile = nil
 
         if currentState != .disconnected {
             setState(.disconnected)
+        }
+
+        if let existingBox {
+            try? await existingBox.client.close()
+        }
+    }
+
+    func disconnectAndFail(_ reason: String) async {
+        _ = bumpSessionID()
+        let existingBox = tearDownCurrentSessionSync()
+        activeProfile = nil
+        setState(.failed(reason))
+
+        if let existingBox {
+            try? await existingBox.client.close()
         }
     }
 
@@ -569,10 +869,8 @@ private actor InternalState {
             throw CitadelSSHError.notConnected
         }
 
-        let sanitizedFilename = filename.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !sanitizedFilename.isEmpty else {
-            throw CitadelSSHError.invalidRemotePath(filename)
-        }
+        let validatedDirectory = try RemotePathBuilder.validateDirectory(remoteDirectory)
+        let validatedFilename = try RemotePathBuilder.validateFilename(filename)
 
         let totalBytes = Int64(data.count)
         let chunkSize = CitadelSSHClient.sftpUploadChunkSize
@@ -580,14 +878,13 @@ private actor InternalState {
         do {
             let remoteFilePath: String = try await clientBox.client.withSFTP { sftp in
                 let resolvedDirectory: String
-                if remoteDirectory.trimmingCharacters(in: .whitespacesAndNewlines).hasPrefix("~") {
+                if validatedDirectory.hasPrefix("~") {
                     let home = try await sftp.getRealPath(atPath: ".")
-                    resolvedDirectory = RemotePathBuilder.expandTilde(remoteDirectory, homeDirectory: home)
+                    resolvedDirectory = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
                 } else {
-                    resolvedDirectory = remoteDirectory.replacingOccurrences(of: "\\", with: "/")
+                    resolvedDirectory = validatedDirectory.replacingOccurrences(of: "\\", with: "/")
                 }
 
-                // Ensure all parent directories exist (`mkdir -p` equivalent)
                 let ancestors = RemotePathBuilder.ancestorDirectories(for: resolvedDirectory)
                 for dir in ancestors {
                     let exists = (try? await sftp.getAttributes(at: dir)) != nil
@@ -598,7 +895,7 @@ private actor InternalState {
 
                 let targetPath = RemotePathBuilder.join(
                     directory: resolvedDirectory,
-                    filename: sanitizedFilename
+                    filename: validatedFilename
                 )
 
                 let file = try await sftp.openFile(
@@ -649,23 +946,30 @@ private actor InternalState {
         }
     }
 
-    func handleTransportDisconnect() {
-        guard !isUserInitiatedDisconnect else { return }
-        keepaliveTask?.cancel()
-        keepaliveTask = nil
-        stdinWriterBox = nil
-        if currentState != .disconnected {
-            setState(.disconnected)
+    private enum PTYReadyResult: Sendable {
+        case ready
+        case needsResize(TerminalSize)
+        case superseded
+    }
+
+    private func tryMarkPTYReady(
+        sessionID targetSessionID: UInt64,
+        outboundBox: TTYStdinWriterBox,
+        appliedSize: TerminalSize,
+        keepaliveInterval: Duration
+    ) -> PTYReadyResult {
+        guard self.sessionID == targetSessionID else { return .superseded }
+        if self.currentSize != appliedSize {
+            return .needsResize(self.currentSize)
         }
-    }
-
-    private func markPTYReady(outboundBox: TTYStdinWriterBox, keepaliveInterval: Duration) {
         self.stdinWriterBox = outboundBox
+        self.appliedPTYSize = appliedSize
         self.setState(.connected)
-        startKeepaliveLoop(interval: keepaliveInterval)
+        startKeepaliveLoop(sessionID: targetSessionID, interval: keepaliveInterval)
+        return .ready
     }
 
-    private func startKeepaliveLoop(interval: Duration) {
+    private func startKeepaliveLoop(sessionID targetSessionID: UInt64, interval: Duration) {
         keepaliveTask?.cancel()
         keepaliveTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -675,7 +979,7 @@ private actor InternalState {
                     return
                 }
                 guard let self else { return }
-                let stillAlive = await self.sendKeepalivePulse()
+                let stillAlive = await self.performLivenessProbe(for: targetSessionID)
                 if !stillAlive {
                     return
                 }
@@ -683,36 +987,89 @@ private actor InternalState {
         }
     }
 
-    private func sendKeepalivePulse() async -> Bool {
-        guard let clientBox, clientBox.client.isConnected, let writerBox = stdinWriterBox else {
-            handleTransportDisconnect()
+    private func performLivenessProbe(for targetSessionID: UInt64) async -> Bool {
+        guard self.sessionID == targetSessionID,
+              let clientBox,
+              clientBox.client.isConnected,
+              stdinWriterBox != nil,
+              currentState.isConnected else {
             return false
         }
-        do {
-            try await writerBox.writer.write(ByteBuffer())
-            return true
-        } catch {
-            handleTransportDisconnect()
+
+        if let existing = inFlightProbe, existing.sessionID == targetSessionID {
+            return await existing.task.value
+        }
+
+        let timeout = livenessProbeTimeout
+        let box = clientBox
+        let probeTask = Task<Bool, Never> {
+            await LivenessProbe.run(timeout: timeout) {
+                do {
+                    _ = try await box.client.executeCommand("exit 0", maxResponseSize: 1024)
+                    return true
+                } catch is SSHClient.CommandFailed {
+                    return true
+                } catch {
+                    return false
+                }
+            }
+        }
+        inFlightProbe = (targetSessionID, probeTask)
+
+        let alive = await probeTask.value
+        if inFlightProbe?.sessionID == targetSessionID {
+            inFlightProbe = nil
+        }
+
+        guard self.sessionID == targetSessionID else {
             return false
+        }
+
+        if !alive {
+            await handleDeadConnection(for: targetSessionID)
+        }
+        return alive
+    }
+
+    private func handleDeadConnection(for targetSessionID: UInt64) async {
+        guard self.sessionID == targetSessionID else { return }
+        _ = bumpSessionID()
+        let deadBox = tearDownCurrentSessionSync()
+        if currentState != .disconnected {
+            setState(.disconnected)
+        }
+        if let deadBox {
+            try? await deadBox.client.close()
         }
     }
 
-    private func handlePTYEnded(error: Error?) {
-        keepaliveTask?.cancel()
-        keepaliveTask = nil
-        stdinWriterBox = nil
-
-        if isUserInitiatedDisconnect {
-            if currentState != .disconnected {
-                setState(.disconnected)
-            }
-            return
+    func handleTransportDisconnect(for targetSessionID: UInt64) {
+        guard self.sessionID == targetSessionID else { return }
+        _ = bumpSessionID()
+        let oldBox = tearDownCurrentSessionSync()
+        if currentState != .disconnected {
+            setState(.disconnected)
         }
+        if let oldBox {
+            Task {
+                try? await oldBox.client.close()
+            }
+        }
+    }
+
+    private func handlePTYEnded(for targetSessionID: UInt64, error: Error?) async {
+        guard self.sessionID == targetSessionID else { return }
+        _ = bumpSessionID()
+        let oldBox = tearDownCurrentSessionSync()
 
         if let error, !(error is CancellationError) {
             setState(.failed(error.localizedDescription))
         } else if currentState != .disconnected {
             setState(.disconnected)
+        }
+
+        if let oldBox {
+            try? await oldBox.client.close()
         }
     }
 }
