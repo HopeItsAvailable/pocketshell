@@ -555,6 +555,53 @@ final class VoiceSessionStateMachineTests: XCTestCase {
         )
     }
 
+    func testEmptyFinalAndPartialTranscriptsDoNotWipeCommittableReviewTranscript() async {
+        let backend = MockSpeechBackend()
+        await backend.setKeepEventHandlerOnStop(true)
+        let machine = VoiceSessionStateMachine(
+            backend: backend,
+            haptics: NoOpVoiceHaptics(),
+            autoEnterEnabled: false
+        )
+
+        await machine.startListening()
+        await backend.emit(.partialTranscript("git status"))
+        await waitUntil { machine.transcript == "git status" }
+
+        await backend.emit(.finalTranscript(""))
+        await backend.emit(.ended)
+        await waitUntil { machine.state == .finalizing }
+
+        XCTAssertEqual(machine.transcript, "git status")
+        XCTAssertEqual(
+            machine.commitInsertOnly(),
+            VoiceCommitEvent(text: "git status", sendEnter: false)
+        )
+
+        await machine.startListening(pushToTalk: true)
+        await backend.emit(.partialTranscript("git diff"))
+        await waitUntil { machine.transcript == "git diff" }
+
+        let releaseEvent = machine.endPushToTalk()
+        XCTAssertNil(releaseEvent)
+        XCTAssertEqual(machine.state, .finalizing)
+        await waitUntil { await backend.stopCallCount == 2 }
+
+        machine.updatePartial("   ")
+        machine.updateFinal("")
+        await backend.emit(.partialTranscript("   "))
+        await backend.emit(.finalTranscript(""))
+        await backend.emit(.ended)
+        try? await Task.sleep(nanoseconds: 10_000_000)
+
+        XCTAssertEqual(machine.state, .finalizing)
+        XCTAssertEqual(machine.transcript, "git diff")
+        XCTAssertEqual(
+            machine.commitInsertOnly(),
+            VoiceCommitEvent(text: "git diff", sendEnter: false)
+        )
+    }
+
     func testAppleSpeechVoiceEngineIdleStopAndCancelAreIdempotent() async {
         let engine = AppleSpeechVoiceEngine(locale: Locale(identifier: "en_US"))
         await engine.stopRecognition()
@@ -563,6 +610,8 @@ final class VoiceSessionStateMachineTests: XCTestCase {
 
     private func waitUntil(
         maxAttempts: Int = 200,
+        file: StaticString = #filePath,
+        line: UInt = #line,
         condition: () async -> Bool
     ) async {
         for attempt in 0..<maxAttempts {
@@ -575,5 +624,6 @@ final class VoiceSessionStateMachineTests: XCTestCase {
                 try? await Task.sleep(nanoseconds: 2_000_000)
             }
         }
+        XCTFail("Timed out waiting for condition", file: file, line: line)
     }
 }

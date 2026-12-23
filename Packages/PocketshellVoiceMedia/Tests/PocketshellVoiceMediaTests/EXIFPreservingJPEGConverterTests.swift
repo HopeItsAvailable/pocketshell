@@ -254,6 +254,82 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         XCTAssertEqual(payload.preservedDateTimeOriginal, expectedTimestamp)
     }
 
+    func testClipboardImageProviderReadsOnlyPresentPreferredUTIAndStopsOnDeniedPaste() {
+        let pngBytes = Data([0x89, 0x50, 0x4E, 0x47])
+        var queriedTypes: [String] = []
+        var imageReads = 0
+
+        let pngResult = SystemClipboardImageProvider.readImageData(
+            availableTypes: [UTType.png.identifier],
+            readData: { type in
+                queriedTypes.append(type)
+                return type == UTType.png.identifier ? pngBytes : nil
+            },
+            hasImages: { true },
+            readImage: {
+                imageReads += 1
+                return pngBytes
+            }
+        )
+        XCTAssertEqual(pngResult, pngBytes)
+        XCTAssertEqual(queriedTypes, [UTType.png.identifier])
+        XCTAssertEqual(imageReads, 0)
+
+        queriedTypes.removeAll()
+        imageReads = 0
+        let deniedResult = SystemClipboardImageProvider.readImageData(
+            availableTypes: [UTType.heic.identifier, UTType.png.identifier],
+            readData: { type in
+                queriedTypes.append(type)
+                return nil
+            },
+            hasImages: { true },
+            readImage: {
+                imageReads += 1
+                return pngBytes
+            }
+        )
+        XCTAssertNil(deniedResult)
+        XCTAssertEqual(queriedTypes, [UTType.heic.identifier])
+        XCTAssertEqual(imageReads, 0)
+
+        queriedTypes.removeAll()
+        imageReads = 0
+        let fallbackResult = SystemClipboardImageProvider.readImageData(
+            availableTypes: ["org.webmproject.webp"],
+            readData: { type in
+                queriedTypes.append(type)
+                return nil
+            },
+            hasImages: { true },
+            readImage: {
+                imageReads += 1
+                return pngBytes
+            }
+        )
+        XCTAssertEqual(fallbackResult, pngBytes)
+        XCTAssertTrue(queriedTypes.isEmpty)
+        XCTAssertEqual(imageReads, 1)
+
+        queriedTypes.removeAll()
+        imageReads = 0
+        let emptyResult = SystemClipboardImageProvider.readImageData(
+            availableTypes: [],
+            readData: { type in
+                queriedTypes.append(type)
+                return nil
+            },
+            hasImages: { false },
+            readImage: {
+                imageReads += 1
+                return pngBytes
+            }
+        )
+        XCTAssertNil(emptyResult)
+        XCTAssertTrue(queriedTypes.isEmpty)
+        XCTAssertEqual(imageReads, 0)
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Date {

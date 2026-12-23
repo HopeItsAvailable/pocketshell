@@ -230,7 +230,9 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
             if let text = payload.formattedText {
                 if payload.isFinal {
                     cancelAllOnQueue(cancelTask: false)
-                    onEvent(.finalTranscript(text))
+                    if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                        onEvent(.finalTranscript(text))
+                    }
                     onEvent(.ended)
                     return
                 }
@@ -244,13 +246,18 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
 
         case let .finalizing(currentGeneration, onEvent) where currentGeneration == generation:
             if let text = payload.formattedText {
+                let hasText = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 if payload.isFinal {
                     finishFinalizingOnQueue()
-                    onEvent(.finalTranscript(text))
+                    if hasText {
+                        onEvent(.finalTranscript(text))
+                    }
                     onEvent(.ended)
                     return
                 }
-                onEvent(.partialTranscript(text))
+                if hasText {
+                    onEvent(.partialTranscript(text))
+                }
             }
 
             if payload.errorDescription != nil {

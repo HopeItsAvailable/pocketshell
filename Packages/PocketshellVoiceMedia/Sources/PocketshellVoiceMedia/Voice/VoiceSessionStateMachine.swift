@@ -168,12 +168,18 @@ public final class VoiceSessionStateMachine {
         guard state == .listening || state == .finalizing else {
             return
         }
+        if state == .finalizing && hasCommittableTranscript && !Self.isNonEmptyTranscript(text) {
+            return
+        }
         transcript = text
     }
 
     /// Updates the finalized transcript while listening or finalizing.
     public func updateFinal(_ text: String) {
         guard state == .listening || state == .finalizing else {
+            return
+        }
+        if hasCommittableTranscript && !Self.isNonEmptyTranscript(text) {
             return
         }
         transcript = text
@@ -365,10 +371,16 @@ public final class VoiceSessionStateMachine {
         switch event {
         case let .partialTranscript(text):
             if state == .requestingPermission || state == .listening || state == .finalizing {
+                if state == .finalizing && hasCommittableTranscript && !Self.isNonEmptyTranscript(text) {
+                    return
+                }
                 transcript = text
             }
         case let .finalTranscript(text):
             if state == .requestingPermission || state == .listening || state == .finalizing {
+                if hasCommittableTranscript && !Self.isNonEmptyTranscript(text) {
+                    return
+                }
                 transcript = text
             }
         case let .audioLevel(level):
@@ -392,15 +404,16 @@ public final class VoiceSessionStateMachine {
                     isPushToTalkActive = false
                     state = .idle
                 }
-            } else if state == .finalizing && !hasCommittableTranscript {
-                isPushToTalkActive = false
-                state = .idle
             }
         }
     }
 
     private func resetAudioLevels() {
         audioLevels = Array(repeating: 0, count: levelHistoryCount)
+    }
+
+    private static func isNonEmptyTranscript(_ text: String) -> Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     public nonisolated static func clampLevel(_ rawLevel: CGFloat) -> CGFloat {

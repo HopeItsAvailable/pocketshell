@@ -12,6 +12,13 @@ public protocol ClipboardImageProvider: Sendable {
 
 /// Default clipboard image reader backed by `UIPasteboard.general`, preserving original encoded bytes when available.
 public struct SystemClipboardImageProvider: ClipboardImageProvider {
+    static let preferredTypes: [String] = [
+        UTType.heic.identifier,
+        UTType.jpeg.identifier,
+        UTType.png.identifier,
+        UTType.tiff.identifier
+    ]
+
     public init() {}
 
     @MainActor
@@ -22,23 +29,37 @@ public struct SystemClipboardImageProvider: ClipboardImageProvider {
     @MainActor
     public func readImageData() -> Data? {
         let pasteboard = UIPasteboard.general
-        let preferredTypes: [String] = [
-            UTType.heic.identifier,
-            UTType.jpeg.identifier,
-            UTType.png.identifier,
-            UTType.tiff.identifier
-        ]
-
-        for typeIdentifier in preferredTypes {
-            if let rawData = pasteboard.data(forPasteboardType: typeIdentifier), !rawData.isEmpty {
-                return rawData
+        return Self.readImageData(
+            availableTypes: Set(pasteboard.types),
+            readData: { pasteboard.data(forPasteboardType: $0) },
+            hasImages: { pasteboard.hasImages },
+            readImage: {
+                guard let image = pasteboard.image else { return nil }
+                return image.pngData() ?? image.jpegData(compressionQuality: 1.0)
             }
+        )
+    }
+
+    static func readImageData(
+        availableTypes: Set<String>,
+        readData: (String) -> Data?,
+        hasImages: () -> Bool,
+        readImage: () -> Data?
+    ) -> Data? {
+        if let matchedType = preferredTypes.first(where: { availableTypes.contains($0) }) {
+            guard let rawData = readData(matchedType), !rawData.isEmpty else {
+                return nil
+            }
+            return rawData
         }
 
-        if let image = pasteboard.image {
-            return image.pngData() ?? image.jpegData(compressionQuality: 1.0)
+        guard hasImages() else {
+            return nil
         }
-        return nil
+        guard let fallbackData = readImage(), !fallbackData.isEmpty else {
+            return nil
+        }
+        return fallbackData
     }
 }
 
