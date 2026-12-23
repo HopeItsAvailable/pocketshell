@@ -213,8 +213,12 @@ public struct CommandDialView: View {
         .contentShape(Circle())
         .gesture(hubDragOrTapGesture)
         .scaleEffect(isDraggingHub ? 0.94 : 1.0)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(showBackArrow ? "Command dial back" : (stateMachine.isOpen ? "Close command dial" : "Open command dial"))
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            handleHubTap()
+        }
     }
 
     // MARK: - Press-and-Drag + Tap Gesture
@@ -243,16 +247,7 @@ public struct CommandDialView: View {
                 defer { isDraggingHub = false }
 
                 if distance < 22 {
-                    withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
-                        if !stateMachine.isOpen {
-                            stateMachine.open()
-                        } else if stateMachine.canGoBack {
-                            stateMachine.goBack()
-                        } else {
-                            stateMachine.close()
-                        }
-                    }
-                    triggerSelectionHaptic()
+                    handleHubTap()
                     return
                 }
 
@@ -266,6 +261,19 @@ public struct CommandDialView: View {
                     }
                 }
             }
+    }
+
+    private func handleHubTap() {
+        withAnimation(.spring(response: 0.24, dampingFraction: 0.82)) {
+            if !stateMachine.isOpen {
+                stateMachine.open()
+            } else if stateMachine.canGoBack {
+                stateMachine.goBack()
+            } else {
+                stateMachine.close()
+            }
+        }
+        triggerSelectionHaptic()
     }
 
     private func handleNodeTap(_ node: CommandDialNode) {
