@@ -154,7 +154,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
     let isEnabled: Bool
     let hapticsEnabled: Bool
     let excludedBottomRightSize: CGSize
-    let onStateChange: (Bool, ArrowDirection?, Int) -> Void
+    let onStateChange: @MainActor (Bool, ArrowDirection?, Int) -> Void
     let onArrow: (ArrowDirection) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -172,7 +172,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         view.backgroundColor = .clear
         view.isUserInteractionEnabled = false
         context.coordinator.passthroughView = view
-        view.onSuperviewChange = { [weak coordinator = context.coordinator] hostView in
+        view.onContainerChange = { [weak coordinator = context.coordinator] hostView in
             coordinator?.attach(to: hostView)
         }
         context.coordinator.configure(
@@ -198,21 +198,21 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             onStateChange: onStateChange,
             onArrow: onArrow
         )
-        if let superview = uiView.superview {
-            context.coordinator.attach(to: superview)
+        if let containerView = uiView.resolveGestureContainerView() {
+            context.coordinator.attach(to: containerView)
         }
     }
 
     static func dismantleUIView(_ uiView: PassthroughAttachmentView, coordinator: Coordinator) {
-        uiView.onSuperviewChange = nil
-        coordinator.passthroughView = nil
-        coordinator.detach()
+        uiView.onContainerChange = nil
+        coordinator.dismantle()
     }
 
-    /// Zero-hit-test view that forwards superview attachment so the recognizer listens on the
-    /// shared container without ever intercepting taps, scrolls, or pinches itself.
+    /// Zero-hit-test view that resolves the enclosing shared UIKit container view so the
+    /// recognizer listens across sibling SwiftUI views without intercepting taps, scrolls,
+    /// or pinches itself.
     final class PassthroughAttachmentView: UIView {
-        var onSuperviewChange: ((UIView?) -> Void)?
+        var onContainerChange: (@MainActor (UIView?) -> Void)?
 
         override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
             nil
@@ -220,14 +220,36 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
 
         override func didMoveToSuperview() {
             super.didMoveToSuperview()
-            onSuperviewChange?(superview)
+            onContainerChange?(resolveGestureContainerView())
         }
 
-        override func willMove(toSuperview newSuperview: UIView?) {
-            super.willMove(toSuperview: newSuperview)
-            if newSuperview == nil {
-                onSuperviewChange?(nil)
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            onContainerChange?(resolveGestureContainerView())
+        }
+
+        override func willMove(toWindow newWindow: UIWindow?) {
+            super.willMove(toWindow: newWindow)
+            if newWindow == nil {
+                onContainerChange?(nil)
             }
+        }
+
+        func resolveGestureContainerView() -> UIView? {
+            guard window != nil else { return nil }
+            var responder: UIResponder? = next
+            while let current = responder {
+                if let viewController = current as? UIViewController,
+                   let hostView = viewController.viewIfLoaded {
+                    return hostView
+                }
+                responder = current.next
+            }
+            var ancestor = superview
+            while let parent = ancestor?.superview, !(parent is UIWindow) {
+                ancestor = parent
+            }
+            return ancestor ?? superview
         }
     }
 
@@ -236,7 +258,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         private var engine: ArrowTrackpadEngine
         private var hapticsEnabled: Bool
         private var excludedBottomRightSize: CGSize
-        private var onStateChange: (Bool, ArrowDirection?, Int) -> Void
+        private var onStateChange: @MainActor (Bool, ArrowDirection?, Int) -> Void
         private var onArrow: (ArrowDirection) -> Void
 
         weak var passthroughView: UIView?
@@ -251,12 +273,14 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         }()
 
         private weak var attachedHostView: UIView?
+        private var isDismantled = false
+        private var isDeferringStateCallbacks = false
 
         init(
             stepPoints: Double,
             hapticsEnabled: Bool,
             excludedBottomRightSize: CGSize,
-            onStateChange: @escaping (Bool, ArrowDirection?, Int) -> Void,
+            onStateChange: @escaping @MainActor (Bool, ArrowDirection?, Int) -> Void,
             onArrow: @escaping (ArrowDirection) -> Void
         ) {
             self.engine = ArrowTrackpadEngine(stepPoints: stepPoints)
@@ -273,19 +297,27 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             isEnabled: Bool,
             hapticsEnabled: Bool,
             excludedBottomRightSize: CGSize,
-            onStateChange: @escaping (Bool, ArrowDirection?, Int) -> Void,
+            onStateChange: @escaping @MainActor (Bool, ArrowDirection?, Int) -> Void,
             onArrow: @escaping (ArrowDirection) -> Void
         ) {
-            longPressRecognizer.minimumPressDuration = max(0.12, holdDuration)
-            longPressRecognizer.isEnabled = isEnabled
+            isDeferringStateCallbacks = true
+            defer { isDeferringStateCallbacks = false }
+
             engine.stepPoints = stepPoints
             self.hapticsEnabled = hapticsEnabled
             self.excludedBottomRightSize = excludedBottomRightSize
             self.onStateChange = onStateChange
             self.onArrow = onArrow
+            longPressRecognizer.minimumPressDuration = max(0.12, holdDuration)
+            longPressRecognizer.isEnabled = isEnabled
+            if !isEnabled, engine.isActive {
+                engine.end()
+                scheduleInactiveReset()
+            }
         }
 
         func attach(to hostView: UIView?) {
+            guard !isDismantled else { return }
             guard attachedHostView !== hostView else { return }
             detach()
             guard let hostView else { return }
@@ -294,19 +326,55 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         }
 
         func detach() {
+            isDeferringStateCallbacks = true
+            defer { isDeferringStateCallbacks = false }
+
             if let attachedHostView {
                 attachedHostView.removeGestureRecognizer(longPressRecognizer)
             }
             attachedHostView = nil
             if engine.isActive {
                 engine.end()
-                onStateChange(false, nil, 0)
+                scheduleInactiveReset()
+            }
+        }
+
+        func dismantle() {
+            isDismantled = true
+            passthroughView = nil
+            if let attachedHostView {
+                attachedHostView.removeGestureRecognizer(longPressRecognizer)
+            }
+            attachedHostView = nil
+            engine.end()
+        }
+
+        private func scheduleInactiveReset() {
+            Task { @MainActor [weak self] in
+                guard let self, !self.isDismantled, !self.engine.isActive else { return }
+                self.onStateChange(false, nil, 0)
+            }
+        }
+
+        private func notifyStateChange(_ active: Bool, _ direction: ArrowDirection?, _ count: Int) {
+            guard !isDismantled else { return }
+            if isDeferringStateCallbacks {
+                Task { @MainActor [weak self] in
+                    guard let self, !self.isDismantled else { return }
+                    self.onStateChange(
+                        self.engine.isActive,
+                        self.engine.activeDirection,
+                        self.engine.emittedStepCount
+                    )
+                }
+            } else {
+                onStateChange(active, direction, count)
             }
         }
 
         @objc
         private func handleLongPress(_ recognizer: UILongPressGestureRecognizer) {
-            let location = recognizer.location(in: recognizer.view)
+            let location = recognizer.location(in: passthroughView ?? recognizer.view)
 
             switch recognizer.state {
             case .began:
@@ -315,7 +383,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
                     let pulse = UIImpactFeedbackGenerator(style: .medium)
                     pulse.impactOccurred()
                 }
-                onStateChange(true, nil, 0)
+                notifyStateChange(true, nil, 0)
 
             case .changed:
                 let emitted = engine.update(to: location)
@@ -325,11 +393,14 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
                     tick?.impactOccurred()
                     onArrow(direction)
                 }
-                onStateChange(true, engine.activeDirection, engine.emittedStepCount)
+                notifyStateChange(true, engine.activeDirection, engine.emittedStepCount)
 
             case .ended, .cancelled, .failed:
+                let wasActive = engine.isActive
                 engine.end()
-                onStateChange(false, nil, 0)
+                if wasActive {
+                    notifyStateChange(false, nil, 0)
+                }
 
             default:
                 break
@@ -337,7 +408,12 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let overlayView = passthroughView else { return false }
+            guard let overlayView = passthroughView,
+                  overlayView.window != nil,
+                  !overlayView.isHidden,
+                  !overlayView.bounds.isEmpty else {
+                return false
+            }
             let location = touch.location(in: overlayView)
             guard overlayView.bounds.contains(location) else { return false }
 

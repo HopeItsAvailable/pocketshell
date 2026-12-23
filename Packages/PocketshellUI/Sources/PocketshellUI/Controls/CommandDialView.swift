@@ -14,6 +14,9 @@ public struct CommandDialView: View {
     @State private var isDraggingHub = false
 
     private let hubSize: CGFloat = 58
+    private var dialCoordinateSpace: NamedCoordinateSpace {
+        .named("PocketshellCommandDial")
+    }
 
     public init(
         stateMachine: Binding<CommandDialStateMachine>,
@@ -43,6 +46,8 @@ public struct CommandDialView: View {
                 .padding(.trailing, 20)
                 .padding(.bottom, 20)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+        .coordinateSpace(dialCoordinateSpace)
     }
 
     // MARK: - Radial Cluster
@@ -205,9 +210,9 @@ public struct CommandDialView: View {
                 .foregroundStyle(ObsidianTheme.mintAccent)
         }
         .frame(width: hubSize, height: hubSize)
-        .scaleEffect(isDraggingHub ? 0.94 : 1.0)
         .contentShape(Circle())
         .gesture(hubDragOrTapGesture)
+        .scaleEffect(isDraggingHub ? 0.94 : 1.0)
         .accessibilityLabel(showBackArrow ? "Command dial back" : (stateMachine.isOpen ? "Close command dial" : "Open command dial"))
         .accessibilityAddTraits(.isButton)
     }
@@ -215,7 +220,7 @@ public struct CommandDialView: View {
     // MARK: - Press-and-Drag + Tap Gesture
 
     private var hubDragOrTapGesture: some Gesture {
-        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+        DragGesture(minimumDistance: 0, coordinateSpace: dialCoordinateSpace)
             .onChanged { value in
                 let distance = CGFloat(hypot(Double(value.translation.width), Double(value.translation.height)))
                 if distance >= 22 {

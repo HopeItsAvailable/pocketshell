@@ -200,6 +200,12 @@ public struct HostEditorView: View {
                         .obsidianCard(cornerRadius: 10, fill: ObsidianTheme.background)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
+
+                    if draft.preservesSavedCredentialWhenBlank {
+                        Text("Leave blank to keep saved key.")
+                            .font(ObsidianTheme.captionFont)
+                            .foregroundStyle(ObsidianTheme.textMuted)
+                    }
                 }
                 .padding(.vertical, 4)
                 .listRowBackground(ObsidianTheme.surface)
@@ -210,9 +216,20 @@ public struct HostEditorView: View {
                         .font(ObsidianTheme.captionFont)
                         .foregroundStyle(ObsidianTheme.textSecondary)
 
-                    SecureField("Enter password", text: $draft.password)
-                        .font(ObsidianTheme.bodyFont)
-                        .foregroundStyle(ObsidianTheme.textPrimary)
+                    SecureField(
+                        draft.preservesSavedCredentialWhenBlank
+                            ? "Leave blank to keep saved password"
+                            : "Enter password",
+                        text: $draft.password
+                    )
+                    .font(ObsidianTheme.bodyFont)
+                    .foregroundStyle(ObsidianTheme.textPrimary)
+
+                    if draft.preservesSavedCredentialWhenBlank {
+                        Text("Leave blank to keep saved password.")
+                            .font(ObsidianTheme.captionFont)
+                            .foregroundStyle(ObsidianTheme.textMuted)
+                    }
                 }
                 .padding(.vertical, 2)
                 .listRowBackground(ObsidianTheme.surface)
@@ -371,8 +388,10 @@ public struct HostEditorView: View {
 
     private func applyPreset(_ preset: HostPreset) {
         let existingID = draft.id
+        let existingAuthKind = draft.existingAuthKind
         var next = preset.makeDraft(existingPublicKey: draft.publicKey)
         next.id = existingID
+        next.existingAuthKind = existingAuthKind
         draft = next
     }
 

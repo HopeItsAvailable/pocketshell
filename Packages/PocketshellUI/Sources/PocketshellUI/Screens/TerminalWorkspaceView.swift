@@ -188,9 +188,26 @@ public struct TerminalWorkspaceView<
         }
         .background(ObsidianTheme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
-        .onChange(of: activeStatus) { _, newStatus in
-            if newStatus.needsReconnectBanner {
-                isReconnectBannerDismissed = false
+        .onChange(of: activeStatus) { _, _ in
+            isReconnectBannerDismissed = false
+        }
+        .onChange(of: activeTab?.id) { _, _ in
+            isReconnectBannerDismissed = false
+            closeDialIfOpen()
+        }
+        .onChange(of: isVoiceOverlayPresented) { _, isPresented in
+            if isPresented {
+                closeDialIfOpen()
+            }
+        }
+        .onChange(of: pendingURL) { _, newURL in
+            if newURL != nil {
+                closeDialIfOpen()
+            }
+        }
+        .onChange(of: drawerPanel) { _, newPanel in
+            if newPanel != .collapsed {
+                closeDialIfOpen()
             }
         }
         .sheet(item: $pendingURL) { payload in
@@ -213,7 +230,10 @@ public struct TerminalWorkspaceView<
 
     private var workspaceTopChrome: some View {
         HStack(spacing: 10) {
-            Button(action: onBackToHosts) {
+            Button {
+                closeDialIfOpen()
+                onBackToHosts()
+            } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.left")
                         .font(.system(size: 14, weight: .semibold))
@@ -255,7 +275,10 @@ public struct TerminalWorkspaceView<
                     .accessibilityLabel("New tab")
                 }
 
-                Button(action: onOpenSettings) {
+                Button {
+                    closeDialIfOpen()
+                    onOpenSettings()
+                } label: {
                     Image(systemName: "gearshape")
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(ObsidianTheme.textSecondary)
@@ -324,6 +347,12 @@ public struct TerminalWorkspaceView<
     }
 
     // MARK: - CommandDial Routing
+
+    private func closeDialIfOpen() {
+        if dialStateMachine.isOpen {
+            dialStateMachine.close()
+        }
+    }
 
     private func handleDialAction(_ action: CommandDialAction) {
         switch action {

@@ -65,19 +65,35 @@ public struct SessionTabStripView: View {
     @ViewBuilder
     private func tabPill(for tab: SessionTabModel, isActive: Bool) -> some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(tab.status.indicatorColor)
-                .frame(width: 7, height: 7)
+            Button {
+                onSelectTab(tab.id)
+            } label: {
+                HStack(spacing: 7) {
+                    Circle()
+                        .fill(tab.status.indicatorColor)
+                        .frame(width: 7, height: 7)
 
-            Text(tab.displayTitle)
-                .font(.system(size: 13, weight: isActive ? .semibold : .medium))
-                .foregroundStyle(isActive ? ObsidianTheme.textPrimary : ObsidianTheme.textSecondary)
-                .lineLimit(1)
+                    Text(tab.displayTitle)
+                        .font(.system(size: 13, weight: isActive ? .semibold : .medium))
+                        .foregroundStyle(isActive ? ObsidianTheme.textPrimary : ObsidianTheme.textSecondary)
+                        .lineLimit(1)
 
-            if tab.hasUnreadOutput && !isActive {
-                Circle()
-                    .fill(ObsidianTheme.mintAccent)
-                    .frame(width: 5, height: 5)
+                    if tab.hasUnreadOutput && !isActive {
+                        Circle()
+                            .fill(ObsidianTheme.mintAccent)
+                            .frame(width: 5, height: 5)
+                    }
+                }
+                .padding(.leading, 10)
+                .frame(maxHeight: .infinity)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(tab.displayTitle)
+            .accessibilityValue(tab.status.statusLabel)
+            .accessibilityAddTraits(isActive ? .isSelected : [])
+            .accessibilityAction(named: "Close \(tab.displayTitle)") {
+                onCloseTab(tab.id)
             }
 
             Button {
@@ -91,11 +107,11 @@ public struct SessionTabStripView: View {
                         Circle()
                             .fill(ObsidianTheme.background.opacity(isActive ? 0.45 : 0.25))
                     )
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Close \(tab.displayTitle)")
         }
-        .padding(.leading, 10)
         .padding(.trailing, 6)
         .frame(height: 32)
         .background(
@@ -109,11 +125,6 @@ public struct SessionTabStripView: View {
                     lineWidth: 1
                 )
         )
-        .contentShape(Capsule(style: .continuous))
-        .onTapGesture {
-            onSelectTab(tab.id)
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(isActive ? [.isButton, .isSelected] : .isButton)
+        .accessibilityElement(children: .contain)
     }
 }

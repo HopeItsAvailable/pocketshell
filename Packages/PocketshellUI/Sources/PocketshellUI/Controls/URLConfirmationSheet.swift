@@ -100,6 +100,7 @@ public struct URLConfirmationSheet: View {
             // Action Buttons
             VStack(spacing: 10) {
                 Button {
+                    guard payload.isBrowserOpenable else { return }
                     onOpenInBrowser(payload.url)
                 } label: {
                     HStack(spacing: 8) {
@@ -108,15 +109,16 @@ public struct URLConfirmationSheet: View {
                         Text("Open in Browser")
                             .font(.system(size: 16, weight: .semibold))
                     }
-                    .foregroundStyle(ObsidianTheme.background)
+                    .foregroundStyle(payload.isBrowserOpenable ? ObsidianTheme.background : ObsidianTheme.textMuted)
                     .frame(maxWidth: .infinity)
                     .frame(height: 48)
                     .background(
                         RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .fill(ObsidianTheme.mintAccent)
+                            .fill(payload.isBrowserOpenable ? ObsidianTheme.mintAccent : ObsidianTheme.elevatedSurface)
                     )
                 }
                 .buttonStyle(.plain)
+                .disabled(!payload.isBrowserOpenable)
 
                 HStack(spacing: 10) {
                     Button {

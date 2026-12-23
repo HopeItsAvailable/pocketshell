@@ -169,19 +169,21 @@ public struct HostCardModel: Identifiable, Equatable, Hashable, Sendable, Codabl
             remoteUploadDirectory: remoteUploadDirectory,
             sftpRewriteSourcePrefix: sftpRewriteSourcePrefix,
             sftpRewriteTargetPrefix: sftpRewriteTargetPrefix,
-            themeID: themeID
+            themeID: themeID,
+            existingAuthKind: authKind
         )
     }
 }
 
 /// Editable draft used by `HostEditorView` for creating or modifying a host profile.
-public struct HostDraft: Equatable, Hashable, Sendable, Codable {
+public struct HostDraft: Equatable, Hashable, Sendable {
     public var id: UUID?
     public var name: String
     public var hostname: String
     public var portText: String
     public var username: String
     public var authKind: HostAuthKind
+    public var existingAuthKind: HostAuthKind?
     public var publicKey: String
     public var importedPrivateKey: String
     public var password: String
@@ -205,7 +207,8 @@ public struct HostDraft: Equatable, Hashable, Sendable, Codable {
         remoteUploadDirectory: String = "~/.term-uploads",
         sftpRewriteSourcePrefix: String = "",
         sftpRewriteTargetPrefix: String = "",
-        themeID: String = TerminalThemePreset.obsidianMint.id
+        themeID: String = TerminalThemePreset.obsidianMint.id,
+        existingAuthKind: HostAuthKind? = nil
     ) {
         self.id = id
         self.name = name
@@ -213,6 +216,7 @@ public struct HostDraft: Equatable, Hashable, Sendable, Codable {
         self.portText = String(port)
         self.username = username
         self.authKind = authKind
+        self.existingAuthKind = existingAuthKind ?? (id != nil ? authKind : nil)
         self.publicKey = publicKey
         self.importedPrivateKey = importedPrivateKey
         self.password = password
@@ -221,6 +225,12 @@ public struct HostDraft: Equatable, Hashable, Sendable, Codable {
         self.sftpRewriteSourcePrefix = sftpRewriteSourcePrefix
         self.sftpRewriteTargetPrefix = sftpRewriteTargetPrefix
         self.themeID = themeID
+    }
+
+    public var preservesSavedCredentialWhenBlank: Bool {
+        guard id != nil else { return false }
+        guard let existingAuthKind else { return true }
+        return existingAuthKind == authKind
     }
 
     public var resolvedPort: Int? {
@@ -244,6 +254,20 @@ public struct HostDraft: Equatable, Hashable, Sendable, Codable {
         }
         if resolvedPort == nil {
             return "Port must be between 1 and 65535."
+        }
+        if !preservesSavedCredentialWhenBlank {
+            switch authKind {
+            case .generatedEd25519:
+                break
+            case .importedKey:
+                if importedPrivateKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "Private key is required."
+                }
+            case .password:
+                if password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return "Password is required."
+                }
+            }
         }
         let hasSource = !sftpRewriteSourcePrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let hasTarget = !sftpRewriteTargetPrefix.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty

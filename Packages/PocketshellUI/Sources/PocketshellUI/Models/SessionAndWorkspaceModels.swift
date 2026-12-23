@@ -161,30 +161,43 @@ public struct URLConfirmationPayload: Identifiable, Equatable, Hashable, Sendabl
         self.isWrappedAcrossLines = isWrappedAcrossLines
     }
 
+    public static func isBrowserOpenable(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let host = url.host,
+              !host.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    public var isBrowserOpenable: Bool {
+        Self.isBrowserOpenable(url)
+    }
+
     /// Reconstructs a URL from potentially soft-wrapped terminal text by stripping line breaks.
     public init?(
         id: UUID = UUID(),
         reconstructing rawText: String,
         isWrappedAcrossLines: Bool? = nil
     ) {
-        let containsLineBreak = rawText.contains("\n") || rawText.contains("\r")
-        let normalized = rawText
+        let trimmedOuter = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let normalized = trimmedOuter
             .replacingOccurrences(of: "\r\n", with: "")
             .replacingOccurrences(of: "\n", with: "")
             .replacingOccurrences(of: "\r", with: "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let containsInteriorLineBreak = normalized != trimmedOuter
 
         guard !normalized.isEmpty,
-              let parsed = URL(string: normalized),
-              let scheme = parsed.scheme,
-              !scheme.isEmpty else {
+              let parsed = URL(string: normalized, encodingInvalidCharacters: false),
+              Self.isBrowserOpenable(parsed) else {
             return nil
         }
 
         self.id = id
         self.url = parsed
         self.rawText = rawText
-        self.isWrappedAcrossLines = isWrappedAcrossLines ?? containsLineBreak
+        self.isWrappedAcrossLines = isWrappedAcrossLines ?? containsInteriorLineBreak
     }
 
     public var displayURLString: String {

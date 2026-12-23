@@ -120,16 +120,58 @@ public struct QuickKeyEncoder: Equatable, Sendable {
             isAltArmed = false
         }
 
+        let hasModifier = ctrlWasArmed || altWasArmed
+        let csiModifier = 1 + (altWasArmed ? 2 : 0) + (ctrlWasArmed ? 4 : 0)
+
         switch key {
         case .character(let text):
             return applyModifiers(to: text, ctrl: ctrlWasArmed, alt: altWasArmed)
 
-        case .tab, .enter:
+        case .escape:
+            return key.baseSequence
+
+        case .tab, .enter, .ctrlC, .ctrlD, .ctrlZ:
             let base = key.baseSequence
             return altWasArmed ? "\u{1B}\(base)" : base
 
-        default:
-            return key.baseSequence
+        case .shiftTab:
+            return hasModifier ? "\u{1B}[1;\(csiModifier + 1)Z" : key.baseSequence
+
+        case .arrowUp:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)A" : key.baseSequence
+        case .arrowDown:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)B" : key.baseSequence
+        case .arrowRight:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)C" : key.baseSequence
+        case .arrowLeft:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)D" : key.baseSequence
+
+        case .home:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)H" : key.baseSequence
+        case .end:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)F" : key.baseSequence
+
+        case .pageUp:
+            return hasModifier ? "\u{1B}[5;\(csiModifier)~" : key.baseSequence
+        case .pageDown:
+            return hasModifier ? "\u{1B}[6;\(csiModifier)~" : key.baseSequence
+
+        case .f1:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)P" : key.baseSequence
+        case .f2:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)Q" : key.baseSequence
+        case .f3:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)R" : key.baseSequence
+        case .f4:
+            return hasModifier ? "\u{1B}[1;\(csiModifier)S" : key.baseSequence
+        case .f5:
+            return hasModifier ? "\u{1B}[15;\(csiModifier)~" : key.baseSequence
+        case .f6:
+            return hasModifier ? "\u{1B}[17;\(csiModifier)~" : key.baseSequence
+        case .f7:
+            return hasModifier ? "\u{1B}[18;\(csiModifier)~" : key.baseSequence
+        case .f8:
+            return hasModifier ? "\u{1B}[19;\(csiModifier)~" : key.baseSequence
         }
     }
 

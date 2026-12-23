@@ -61,6 +61,63 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertFalse(invalidPort.isValid)
     }
 
+    func testHostDraftCredentialValidationForCreateAndEdit() {
+        var newKeyDraft = HostDraft(
+            hostname: "windows-20",
+            port: 2222,
+            username: "cisco",
+            authKind: .importedKey
+        )
+        XCTAssertFalse(newKeyDraft.isValid)
+        XCTAssertNotNil(newKeyDraft.validationError)
+        XCTAssertFalse(newKeyDraft.preservesSavedCredentialWhenBlank)
+
+        newKeyDraft.importedPrivateKey = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----"
+        XCTAssertTrue(newKeyDraft.isValid)
+
+        var newPasswordDraft = HostDraft(
+            hostname: "windows-20",
+            port: 22,
+            username: "cisco",
+            authKind: .password
+        )
+        XCTAssertFalse(newPasswordDraft.isValid)
+        newPasswordDraft.password = "   "
+        XCTAssertFalse(newPasswordDraft.isValid)
+        newPasswordDraft.password = "s3cr3t"
+        XCTAssertTrue(newPasswordDraft.isValid)
+
+        let savedPasswordHost = HostCardModel(
+            name: "win",
+            hostname: "windows-20",
+            port: 22,
+            username: "cisco",
+            authKind: .password
+        )
+        var editPasswordDraft = savedPasswordHost.toDraft()
+        XCTAssertTrue(editPasswordDraft.preservesSavedCredentialWhenBlank)
+        XCTAssertTrue(editPasswordDraft.isValid)
+
+        editPasswordDraft.authKind = .importedKey
+        XCTAssertFalse(editPasswordDraft.preservesSavedCredentialWhenBlank)
+        XCTAssertFalse(editPasswordDraft.isValid)
+
+        editPasswordDraft.authKind = .password
+        XCTAssertTrue(editPasswordDraft.preservesSavedCredentialWhenBlank)
+        XCTAssertTrue(editPasswordDraft.isValid)
+
+        let savedKeyHost = HostCardModel(
+            name: "wsl",
+            hostname: "windows-20",
+            port: 2222,
+            username: "cisco",
+            authKind: .importedKey
+        )
+        let editKeyDraft = savedKeyHost.toDraft()
+        XCTAssertTrue(editKeyDraft.preservesSavedCredentialWhenBlank)
+        XCTAssertTrue(editKeyDraft.isValid)
+    }
+
     func testAllTerminalThemePresetsExposeFiveSwatchColors() {
         XCTAssertEqual(TerminalThemePreset.allPresets.count, 5)
         for preset in TerminalThemePreset.allPresets {
@@ -87,10 +144,40 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertNotNil(localPayload)
         XCTAssertEqual(localPayload?.hostDisplay, "windows-20:8080")
         XCTAssertEqual(localPayload?.isWrappedAcrossLines, false)
+        XCTAssertEqual(localPayload?.isBrowserOpenable, true)
 
-        // Invalid string without scheme returns nil
+        let crlfWrapped = URLConfirmationPayload(reconstructing: "https://example.com/pull/42\r\n?tab=files")
+        XCTAssertNotNil(crlfWrapped)
+        XCTAssertEqual(crlfWrapped?.displayURLString, "https://example.com/pull/42?tab=files")
+        XCTAssertEqual(crlfWrapped?.isWrappedAcrossLines, true)
+
+        let trailingNewlinePayload = URLConfirmationPayload(reconstructing: "\nhttps://example.com/status\n")
+        XCTAssertNotNil(trailingNewlinePayload)
+        XCTAssertEqual(trailingNewlinePayload?.displayURLString, "https://example.com/status")
+        XCTAssertEqual(trailingNewlinePayload?.isWrappedAcrossLines, false)
+
+        let trailingCRLFPayload = URLConfirmationPayload(reconstructing: "\r\nhttps://example.com/status\r\n")
+        XCTAssertNotNil(trailingCRLFPayload)
+        XCTAssertEqual(trailingCRLFPayload?.displayURLString, "https://example.com/status")
+        XCTAssertEqual(trailingCRLFPayload?.isWrappedAcrossLines, false)
+
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "tel:911"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "sms:+15551234567"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "facetime:user@example.com"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "itms-services://?action=download-manifest"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "file:///etc/passwd"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "javascript:alert(1)"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "error: connection refused"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "C:/Users/HaMik/file.txt"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "windows-20:8080/status"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "https://"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "https:///only-path"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "https://example.com/has spaces"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "not a valid url"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "   "))
+
+        let telPayload = URLConfirmationPayload(url: URL(string: "tel:911")!)
+        XCTAssertFalse(telPayload.isBrowserOpenable)
     }
 
     func testSettingsModelDefaultsAndClamping() {
