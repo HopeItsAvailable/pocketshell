@@ -1,0 +1,67 @@
+name: Pocketshell
+options:
+  bundleIdPrefix: com.pocketshell
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+packages:
+  PocketshellCore:
+    path: Packages/PocketshellCore
+
+targets:
+  Pocketshell:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: PocketshellCore
+        product: PocketshellCore
+    info:
+      path: App/Info.plist
+      properties:
+        CFBundleDisplayName: Pocketshell
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIRequiresFullScreen: false
+        UIApplicationSupportsIndirectInputEvents: true
+        NSMicrophoneUsageDescription: "Pocketshell uses the microphone for on-device voice dictation into your SSH terminal."
+        NSSpeechRecognitionUsageDescription: "Pocketshell uses on-device Apple Speech Recognition to transcribe voice commands without leaving the terminal."
+        NSPhotoLibraryUsageDescription: "Pocketshell accesses your photo library to upload selected images over SFTP and insert their remote path into the terminal."
+        NSCameraUsageDescription: "Pocketshell uses the camera to capture photos for 1-tap SFTP upload into your remote session."
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_NAME: Pocketshell
+        PRODUCT_BUNDLE_IDENTIFIER: com.pocketshell.app
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+schemes:
+  Pocketshell:
+    build:
+      targets:
+        Pocketshell: all
+    run:
+      config: Debug
+    archive:
+      config: Release
