@@ -334,7 +334,7 @@ public struct CommandDialView: View {
     }
 
     /// Computes node center offset relative to the bottom-right hub center.
-    /// Places nodes along the top-left quarter-circle arc (`-88°` up to `-182°` left).
+    /// Places nodes along the top-left quarter-circle arc (`-88°` up to `-178°` left, or `-184°` when `total >= 6`).
     private func nodeOffset(index: Int, total: Int, radius: CGFloat) -> CGPoint {
         guard total > 0 else { return .zero }
         let startDegrees: Double = -88.0

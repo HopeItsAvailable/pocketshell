@@ -175,7 +175,8 @@ public struct URLConfirmationPayload: Identifiable, Equatable, Hashable, Sendabl
         Self.isBrowserOpenable(url)
     }
 
-    /// Reconstructs a URL from potentially soft-wrapped terminal text by stripping line breaks.
+    /// Reconstructs a browser-openable `http`/`https` URL with a non-empty host from potentially
+    /// soft-wrapped terminal text by trimming outer whitespace and stripping interior line breaks.
     public init?(
         id: UUID = UUID(),
         reconstructing rawText: String,
