@@ -190,11 +190,11 @@ public struct EXIFPreservingJPEGConverter: Sendable {
         compressionQuality: Double,
         outputPixelSize: (width: Int, height: Int)? = nil
     ) -> [String: Any] {
+        // CGImageDestinationAddImage starts with empty metadata, so omitting GPS and IPTC
+        // strips them cleanly without triggering ImageIO CFNull/EXIF timestamp corruption.
         var destinationProperties: [String: Any] = [
             kCGImageDestinationLossyCompressionQuality as String: compressionQuality,
-            kCGImagePropertyOrientation as String: orientation,
-            kCGImagePropertyGPSDictionary as String: NSNull(),
-            kCGImagePropertyIPTCDictionary as String: NSNull()
+            kCGImagePropertyOrientation as String: orientation
         ]
 
         // Preserve EXIF dictionary (DateTimeOriginal, DateTimeDigitized, exposure/camera tags).

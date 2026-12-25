@@ -252,6 +252,12 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         XCTAssertNil(capturedProps[kCGImagePropertyIPTCDictionary as String])
         XCTAssertEqual((capturedProps[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 6)
 
+        let capturedExif = try XCTUnwrap(
+            capturedProps[kCGImagePropertyExifDictionary as String] as? [String: Any]
+        )
+        XCTAssertEqual(capturedExif[kCGImagePropertyExifDateTimeOriginal as String] as? String, expectedTimestamp)
+        XCTAssertEqual(capturedExif[kCGImagePropertyExifDateTimeDigitized as String] as? String, expectedTimestamp)
+
         let capturedTIFF = try XCTUnwrap(
             capturedProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
         )
