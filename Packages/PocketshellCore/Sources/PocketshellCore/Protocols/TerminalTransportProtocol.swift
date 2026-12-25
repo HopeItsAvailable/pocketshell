@@ -105,6 +105,8 @@ public final class TerminalSessionController {
     private var outboundQueue: [OutboundOperation] = []
     private var outboundDrainTask: Task<Void, Never>?
     private var preConnectResizeTask: Task<Void, Never>?
+    private var pendingDisconnectTask: Task<Void, Never>?
+    private var pendingDisconnectID: UInt64 = 0
 
     public init(
         transport: any TerminalTransportProtocol,
@@ -147,12 +149,7 @@ public final class TerminalSessionController {
                 operationGeneration: operationGeneration
             )
         } catch {
-            if generation == operationGeneration {
-                await transport.disconnect()
-                if generation == operationGeneration {
-                    state = .failed(error.localizedDescription)
-                }
-            }
+            await handleSessionFailure(error, expectedGeneration: operationGeneration)
             throw error
         }
     }
@@ -214,7 +211,7 @@ public final class TerminalSessionController {
         resetOutboundQueue()
         activeProfile = nil
         state = .disconnected
-        await transport.disconnect()
+        await performTransportDisconnect()
     }
 
     /// Invoked when the app returns to foreground (`scenePhase == .active`).
@@ -260,16 +257,7 @@ public final class TerminalSessionController {
             )
             return state.isConnected
         } catch {
-            if generation == reconnectGeneration {
-                await transport.disconnect()
-                if generation == reconnectGeneration {
-                    if error is CancellationError {
-                        state = .disconnected
-                    } else {
-                        state = .failed(error.localizedDescription)
-                    }
-                }
-            }
+            await handleSessionFailure(error, expectedGeneration: reconnectGeneration)
             return false
         }
     }
@@ -297,11 +285,17 @@ public final class TerminalSessionController {
         requestedSize: TerminalSize,
         operationGeneration: UInt64
     ) async throws {
+        await waitForPendingDisconnect()
+        guard generation == operationGeneration else {
+            throw CancellationError()
+        }
+        try Task.checkCancellation()
+
         try await transport.connect(to: profile, initialSize: requestedSize)
 
         guard generation == operationGeneration else {
             if activeProfile == nil {
-                await transport.disconnect()
+                await performTransportDisconnect()
             }
             throw CancellationError()
         }
@@ -313,7 +307,7 @@ public final class TerminalSessionController {
             try await transport.resize(to: lastTerminalSize)
             guard generation == operationGeneration else {
                 if activeProfile == nil {
-                    await transport.disconnect()
+                    await performTransportDisconnect()
                 }
                 throw CancellationError()
             }
@@ -322,13 +316,49 @@ public final class TerminalSessionController {
         try await injectStartupCommandIfNeeded(for: profile)
         guard generation == operationGeneration else {
             if activeProfile == nil {
-                await transport.disconnect()
+                await performTransportDisconnect()
             }
             throw CancellationError()
         }
 
         state = .connected
         await syncDisconnectedOrFailedStateFromTransport(expectedGeneration: operationGeneration)
+    }
+
+    private func handleSessionFailure(
+        _ error: Error,
+        expectedGeneration: UInt64
+    ) async {
+        guard generation == expectedGeneration else { return }
+        await performTransportDisconnect()
+        guard generation == expectedGeneration else { return }
+        if error is CancellationError {
+            state = .disconnected
+        } else {
+            state = .failed(error.localizedDescription)
+        }
+    }
+
+    private func performTransportDisconnect() async {
+        let previous = pendingDisconnectTask
+        pendingDisconnectID &+= 1
+        let disconnectID = pendingDisconnectID
+        let transport = self.transport
+        let task = Task<Void, Never> { @MainActor [weak self] in
+            await previous?.value
+            await transport.disconnect()
+            if let self, self.pendingDisconnectID == disconnectID {
+                self.pendingDisconnectTask = nil
+            }
+        }
+        pendingDisconnectTask = task
+        await task.value
+    }
+
+    private func waitForPendingDisconnect() async {
+        while let pending = pendingDisconnectTask {
+            await pending.value
+        }
     }
 
     private func syncDisconnectedOrFailedStateFromTransport(expectedGeneration: UInt64) async {

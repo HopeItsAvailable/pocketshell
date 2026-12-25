@@ -1,7 +1,7 @@
 import CryptoKit
 import Foundation
 import os
-import PocketshellCore
+@testable import PocketshellCore
 import XCTest
 
 private final class HostKeyPromptTestGate: Sendable {
@@ -381,5 +381,36 @@ final class KnownHostsTOFUTests: XCTestCase {
         }
         let stillPinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
         XCTAssertEqual(stillPinned.publicKeyWireData, firstKey.wireData)
+    }
+
+    func testHostKeyValidationTokenSupportsRekeyAndScopedInvocationClear() async throws {
+        let token = HostKeyValidationCancellationToken()
+
+        let firstCancelled = OSAllocatedUnfairLock(initialState: false)
+        let firstID = try XCTUnwrap(token.begin {
+            firstCancelled.withLock { $0 = true }
+        })
+        let firstTask = Task<Void, Never> {}
+        token.attach(task: firstTask, for: firstID)
+        token.clear(invocationID: firstID)
+        XCTAssertFalse(firstCancelled.withLock { $0 })
+
+        let rekeyCancelled = OSAllocatedUnfairLock(initialState: false)
+        let rekeyID = try XCTUnwrap(token.begin {
+            rekeyCancelled.withLock { $0 = true }
+        })
+        let rekeyTask = Task<Void, Never> {
+            try? await Task.sleep(for: .seconds(10))
+        }
+        token.attach(task: rekeyTask, for: rekeyID)
+
+        token.clear(invocationID: firstID)
+
+        token.cancel()
+        XCTAssertTrue(rekeyCancelled.withLock { $0 })
+        XCTAssertTrue(rekeyTask.isCancelled)
+
+        let postCancelID = token.begin {}
+        XCTAssertNil(postCancelID)
     }
 }

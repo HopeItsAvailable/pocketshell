@@ -314,54 +314,70 @@ private enum ResolvedSSHCredential: Sendable {
     }
 }
 
-private final class HostKeyValidationCancellationToken: Sendable {
+internal final class HostKeyValidationCancellationToken: Sendable {
     private struct State: Sendable {
         var cancelled = false
+        var nextInvocationID: UInt64 = 0
+        var activeInvocationID: UInt64?
         var task: Task<Void, Never>?
-        var promise: EventLoopPromise<Void>?
+        var onCancel: (@Sendable () -> Void)?
     }
 
     private let state = OSAllocatedUnfairLock(initialState: State())
 
-    var isCancelled: Bool {
-        state.withLock { $0.cancelled }
+    func begin(onCancel: @escaping @Sendable () -> Void) -> UInt64? {
+        let result = state.withLock { s -> (id: UInt64?, previousTask: Task<Void, Never>?, previousCancel: (@Sendable () -> Void)?) in
+            guard !s.cancelled else {
+                return (nil, nil, nil)
+            }
+            let prevTask = s.task
+            let prevCancel = s.onCancel
+            s.nextInvocationID &+= 1
+            let id = s.nextInvocationID
+            s.activeInvocationID = id
+            s.task = nil
+            s.onCancel = onCancel
+            return (id, prevTask, prevCancel)
+        }
+        result.previousTask?.cancel()
+        result.previousCancel?()
+        return result.id
     }
 
-    func attach(task: Task<Void, Never>, promise: EventLoopPromise<Void>) {
+    func attach(task: Task<Void, Never>, for invocationID: UInt64) {
         let shouldCancel = state.withLock { s -> Bool in
-            if s.cancelled {
+            guard !s.cancelled, s.activeInvocationID == invocationID else {
                 return true
             }
-            s.task?.cancel()
-            s.promise?.fail(CancellationError())
             s.task = task
-            s.promise = promise
             return false
         }
         if shouldCancel {
             task.cancel()
-            promise.fail(CancellationError())
         }
     }
 
-    func clear() {
+    func clear(invocationID: UInt64) {
         state.withLock { s in
+            guard s.activeInvocationID == invocationID else { return }
+            s.activeInvocationID = nil
             s.task = nil
-            s.promise = nil
+            s.onCancel = nil
         }
     }
 
     func cancel() {
-        let (task, promise) = state.withLock { s -> (Task<Void, Never>?, EventLoopPromise<Void>?) in
+        let (task, onCancel) = state.withLock { s -> (Task<Void, Never>?, (@Sendable () -> Void)?) in
             s.cancelled = true
             let existingTask = s.task
-            let existingPromise = s.promise
+            let existingCancel = s.onCancel
+            s.activeInvocationID = nil
             s.task = nil
-            s.promise = nil
-            return (existingTask, existingPromise)
+            s.onCancel = nil
+            return (existingTask, existingCancel)
         }
         task?.cancel()
-        promise?.fail(CancellationError())
+        onCancel?()
     }
 }
 
@@ -375,7 +391,9 @@ private struct TOFUHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDel
         hostKey: NIOSSHPublicKey,
         validationCompletePromise: EventLoopPromise<Void>
     ) {
-        guard !cancellationToken.isCancelled else {
+        guard let invocationID = cancellationToken.begin(onCancel: {
+            validationCompletePromise.fail(CancellationError())
+        }) else {
             validationCompletePromise.fail(CancellationError())
             return
         }
@@ -390,7 +408,7 @@ private struct TOFUHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDel
             .map(String.init) ?? "unknown"
 
         let task = Task {
-            defer { cancellationToken.clear() }
+            defer { cancellationToken.clear(invocationID: invocationID) }
             do {
                 try Task.checkCancellation()
                 try await verifier.verify(
@@ -405,7 +423,7 @@ private struct TOFUHostKeyValidatorDelegate: NIOSSHClientServerAuthenticationDel
                 validationCompletePromise.fail(error)
             }
         }
-        cancellationToken.attach(task: task, promise: validationCompletePromise)
+        cancellationToken.attach(task: task, for: invocationID)
     }
 }
 
@@ -706,6 +724,11 @@ private actor InternalState {
         initialSize: TerminalSize,
         keepaliveInterval: Duration
     ) async throws {
+        guard !Task.isCancelled else {
+            hostKeyValidationToken?.cancel()
+            throw CancellationError()
+        }
+
         let mySessionID = bumpSessionID()
         let previousBox = tearDownCurrentSessionSync()
         activeProfile = profile
@@ -717,8 +740,17 @@ private actor InternalState {
             try? await previousBox.client.close()
         }
 
-        guard self.sessionID == mySessionID else {
+        guard self.sessionID == mySessionID, !Task.isCancelled else {
             hostKeyValidationToken?.cancel()
+            if self.hostKeyValidationToken === hostKeyValidationToken {
+                self.hostKeyValidationToken = nil
+            }
+            if self.sessionID == mySessionID {
+                _ = bumpSessionID()
+                if currentState != .disconnected {
+                    setState(.disconnected)
+                }
+            }
             throw CancellationError()
         }
 
@@ -736,12 +768,6 @@ private actor InternalState {
 
         let connectedBox: SSHClientBox
         do {
-            defer {
-                hostKeyValidationToken?.cancel()
-                if self.hostKeyValidationToken === hostKeyValidationToken {
-                    self.hostKeyValidationToken = nil
-                }
-            }
             let sshClient = try await withTaskCancellationHandler {
                 try await SSHClient.connect(to: settings)
             } onCancel: {
@@ -749,13 +775,34 @@ private actor InternalState {
             }
             connectedBox = SSHClientBox(sshClient)
         } catch {
+            hostKeyValidationToken?.cancel()
+            if self.hostKeyValidationToken === hostKeyValidationToken {
+                self.hostKeyValidationToken = nil
+            }
             if self.sessionID == mySessionID {
-                setState(.failed(error.localizedDescription))
+                _ = bumpSessionID()
+                if error is CancellationError {
+                    if currentState != .disconnected {
+                        setState(.disconnected)
+                    }
+                } else {
+                    setState(.failed(error.localizedDescription))
+                }
             }
             throw error
         }
 
-        guard self.sessionID == mySessionID else {
+        guard self.sessionID == mySessionID, !Task.isCancelled else {
+            hostKeyValidationToken?.cancel()
+            if self.hostKeyValidationToken === hostKeyValidationToken {
+                self.hostKeyValidationToken = nil
+            }
+            if self.sessionID == mySessionID {
+                _ = bumpSessionID()
+                if currentState != .disconnected {
+                    setState(.disconnected)
+                }
+            }
             try? await connectedBox.client.close()
             throw CancellationError()
         }
@@ -775,15 +822,23 @@ private actor InternalState {
                 profile: profile,
                 keepaliveInterval: keepaliveInterval
             )
+            try Task.checkCancellation()
         } catch {
             if self.sessionID == mySessionID {
                 _ = bumpSessionID()
                 let staleBox = tearDownCurrentSessionSync()
-                setState(.failed(error.localizedDescription))
+                if error is CancellationError {
+                    if currentState != .disconnected {
+                        setState(.disconnected)
+                    }
+                } else {
+                    setState(.failed(error.localizedDescription))
+                }
                 if let staleBox {
                     try? await staleBox.client.close()
                 }
             } else {
+                hostKeyValidationToken?.cancel()
                 try? await connectedBox.client.close()
             }
             throw error
@@ -796,6 +851,8 @@ private actor InternalState {
         profile: HostProfile,
         keepaliveInterval: Duration
     ) async throws {
+        try Task.checkCancellation()
+
         let requestedSize = currentSize
         let ptyRequest = SSHChannelRequestEvent.PseudoTerminalRequest(
             wantReply: true,
@@ -810,80 +867,138 @@ private actor InternalState {
         let startupCommand = profile.startupCommand?
             .trimmingCharacters(in: .whitespacesAndNewlines)
 
-        try await withCheckedThrowingContinuation { (readyContinuation: CheckedContinuation<Void, Error>) in
-            let resumedFlag = OSAllocatedUnfairLock(initialState: false)
-            let completeReady: @Sendable (Result<Void, Error>) -> Void = { result in
-                let shouldResume = resumedFlag.withLock { alreadyResumed -> Bool in
-                    if alreadyResumed { return false }
-                    alreadyResumed = true
-                    return true
-                }
-                guard shouldResume else { return }
-                readyContinuation.resume(with: result)
+        struct ReadyState: Sendable {
+            var continuation: CheckedContinuation<Void, Error>?
+            var resolved = false
+            var cancelled = false
+            var ptyTask: Task<Void, Never>?
+        }
+
+        let readyState = OSAllocatedUnfairLock(initialState: ReadyState())
+
+        let completeReady: @Sendable (Result<Void, Error>) -> Void = { result in
+            let continuation = readyState.withLock { state -> CheckedContinuation<Void, Error>? in
+                guard !state.resolved else { return nil }
+                state.resolved = true
+                let cont = state.continuation
+                state.continuation = nil
+                state.ptyTask = nil
+                return cont
             }
+            continuation?.resume(with: result)
+        }
 
-            let sessionBox = self.activeSessionIDBox
-            let outputStreamContinuation = self.outputContinuation
+        let cancelReady: @Sendable () -> Void = {
+            let (continuation, task) = readyState.withLock { state -> (CheckedContinuation<Void, Error>?, Task<Void, Never>?) in
+                state.cancelled = true
+                guard !state.resolved else { return (nil, nil) }
+                state.resolved = true
+                let cont = state.continuation
+                state.continuation = nil
+                let existingTask = state.ptyTask
+                state.ptyTask = nil
+                return (cont, existingTask)
+            }
+            task?.cancel()
+            continuation?.resume(throwing: CancellationError())
+        }
 
-            self.ptyTask = Task { [weak self] in
-                guard let self else {
-                    completeReady(.failure(CitadelSSHError.notConnected))
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (readyContinuation: CheckedContinuation<Void, Error>) in
+                let shouldAbort = readyState.withLock { state -> Bool in
+                    if state.cancelled || state.resolved {
+                        return true
+                    }
+                    state.continuation = readyContinuation
+                    return false
+                }
+                if shouldAbort {
+                    readyContinuation.resume(throwing: CancellationError())
                     return
                 }
-                do {
-                    try await clientBox.client.withPTY(ptyRequest) { inbound, outbound in
-                        var appliedSize = requestedSize
-                        var ptyReady = false
-                        while !ptyReady {
-                            switch await self.tryMarkPTYReady(
-                                sessionID: mySessionID,
-                                outboundBox: TTYStdinWriterBox(outbound),
-                                appliedSize: appliedSize,
-                                keepaliveInterval: keepaliveInterval
-                            ) {
-                            case .ready:
-                                ptyReady = true
-                            case .needsResize(let targetSize):
-                                try await outbound.changeSize(
-                                    cols: targetSize.cols,
-                                    rows: targetSize.rows,
-                                    pixelWidth: 0,
-                                    pixelHeight: 0
-                                )
-                                appliedSize = targetSize
-                            case .superseded:
-                                completeReady(.failure(CancellationError()))
-                                return
+
+                let sessionBox = self.activeSessionIDBox
+                let outputStreamContinuation = self.outputContinuation
+
+                let task = Task { [weak self] in
+                    guard let self else {
+                        completeReady(.failure(CitadelSSHError.notConnected))
+                        return
+                    }
+                    do {
+                        try await clientBox.client.withPTY(ptyRequest) { inbound, outbound in
+                            var appliedSize = requestedSize
+                            var ptyReady = false
+                            while !ptyReady {
+                                try Task.checkCancellation()
+                                switch await self.tryMarkPTYReady(
+                                    sessionID: mySessionID,
+                                    outboundBox: TTYStdinWriterBox(outbound),
+                                    appliedSize: appliedSize,
+                                    keepaliveInterval: keepaliveInterval
+                                ) {
+                                case .ready:
+                                    ptyReady = true
+                                case .needsResize(let targetSize):
+                                    try await outbound.changeSize(
+                                        cols: targetSize.cols,
+                                        rows: targetSize.rows,
+                                        pixelWidth: 0,
+                                        pixelHeight: 0
+                                    )
+                                    appliedSize = targetSize
+                                case .superseded:
+                                    completeReady(.failure(CancellationError()))
+                                    return
+                                }
                             }
-                        }
 
-                        if let startupCommand, !startupCommand.isEmpty {
-                            try await outbound.write(ByteBuffer(string: startupCommand + "\r"))
-                        }
-
-                        completeReady(.success(()))
-
-                        for try await output in inbound {
-                            guard sessionBox.withLock({ $0 }) == mySessionID else {
-                                break
+                            if let startupCommand, !startupCommand.isEmpty {
+                                try Task.checkCancellation()
+                                try await outbound.write(ByteBuffer(string: startupCommand + "\r"))
                             }
-                            switch output {
-                            case .stdout(let buffer), .stderr(let buffer):
-                                let bytes = Data(buffer.readableBytesView)
-                                if !bytes.isEmpty {
-                                    outputStreamContinuation.yield(bytes)
+
+                            completeReady(.success(()))
+
+                            for try await output in inbound {
+                                guard sessionBox.withLock({ $0 }) == mySessionID else {
+                                    break
+                                }
+                                switch output {
+                                case .stdout(let buffer), .stderr(let buffer):
+                                    let bytes = Data(buffer.readableBytesView)
+                                    if !bytes.isEmpty {
+                                        outputStreamContinuation.yield(bytes)
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    completeReady(.failure(CitadelSSHError.ptyNotReady))
-                    await self.handlePTYEnded(for: mySessionID, error: nil)
-                } catch {
-                    completeReady(.failure(error))
-                    await self.handlePTYEnded(for: mySessionID, error: error)
+                        completeReady(.failure(CitadelSSHError.ptyNotReady))
+                        await self.handlePTYEnded(for: mySessionID, error: nil)
+                    } catch {
+                        completeReady(.failure(error))
+                        await self.handlePTYEnded(for: mySessionID, error: error)
+                    }
+                }
+
+                let shouldCancelTask = readyState.withLock { state -> Bool in
+                    if state.cancelled {
+                        return true
+                    }
+                    if !state.resolved {
+                        state.ptyTask = task
+                    }
+                    return false
+                }
+                if shouldCancelTask {
+                    task.cancel()
+                } else {
+                    self.ptyTask = task
                 }
             }
+        } onCancel: {
+            cancelReady()
         }
     }
 
