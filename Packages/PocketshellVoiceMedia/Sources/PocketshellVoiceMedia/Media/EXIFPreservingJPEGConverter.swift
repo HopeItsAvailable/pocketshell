@@ -99,8 +99,18 @@ public enum ImageFilenameGenerator {
 
 /// Converts HEIC, PNG, JPEG, and other ImageIO-supported images into upright JPEG files
 /// while strictly preserving EXIF (`DateTimeOriginal`, `DateTimeDigitized`, camera tags)
-/// and TIFF metadata (normalizing orientation to upright), and stripping GPS and IPTC metadata.
+/// and camera/device TIFF metadata (normalizing orientation to upright), and stripping GPS and IPTC metadata.
 public struct EXIFPreservingJPEGConverter: Sendable {
+    private static let preservedTIFFKeys: [String] = [
+        kCGImagePropertyTIFFMake as String,
+        kCGImagePropertyTIFFModel as String,
+        kCGImagePropertyTIFFSoftware as String,
+        kCGImagePropertyTIFFDateTime as String,
+        kCGImagePropertyTIFFXResolution as String,
+        kCGImagePropertyTIFFYResolution as String,
+        kCGImagePropertyTIFFResolutionUnit as String
+    ]
+
     public init() {}
 
     public func convert(
@@ -137,33 +147,17 @@ public struct EXIFPreservingJPEGConverter: Sendable {
             maxDimension: options.maxDimension
         )
 
-        var destinationProperties: [String: Any] = [
-            kCGImageDestinationLossyCompressionQuality as String: Double(clampedQuality),
-            kCGImagePropertyOrientation as String: 1
-        ]
+        let preservedDateTimeOriginal =
+            (sourceProperties[kCGImagePropertyExifDictionary as String] as? [String: Any])?[
+                kCGImagePropertyExifDateTimeOriginal as String
+            ] as? String
 
-        // Preserve EXIF dictionary (DateTimeOriginal, DateTimeDigitized, exposure/camera tags).
-        var preservedDateTimeOriginal: String?
-        if var exifDict = sourceProperties[kCGImagePropertyExifDictionary as String] as? [String: Any] {
-            preservedDateTimeOriginal = exifDict[kCGImagePropertyExifDateTimeOriginal as String] as? String
-            if exifDict[kCGImagePropertyExifPixelXDimension as String] != nil {
-                exifDict[kCGImagePropertyExifPixelXDimension as String] = outputCGImage.width
-            }
-            if exifDict[kCGImagePropertyExifPixelYDimension as String] != nil {
-                exifDict[kCGImagePropertyExifPixelYDimension as String] = outputCGImage.height
-            }
-            destinationProperties[kCGImagePropertyExifDictionary as String] = exifDict
-        }
-
-        if let exifAuxDict = sourceProperties[kCGImagePropertyExifAuxDictionary as String] as? [String: Any] {
-            destinationProperties[kCGImagePropertyExifAuxDictionary as String] = exifAuxDict
-        }
-
-        // Preserve TIFF dictionary (Make, Model, Software, DateTime) while keeping orientation upright (1).
-        if var tiffDict = sourceProperties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
-            tiffDict[kCGImagePropertyTIFFOrientation as String] = 1
-            destinationProperties[kCGImagePropertyTIFFDictionary as String] = tiffDict
-        }
+        let destinationProperties = Self.sanitizedDestinationProperties(
+            from: sourceProperties,
+            orientation: 1,
+            compressionQuality: Double(clampedQuality),
+            outputPixelSize: (width: outputCGImage.width, height: outputCGImage.height)
+        )
 
         let mutableData = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(
@@ -188,6 +182,52 @@ public struct EXIFPreservingJPEGConverter: Sendable {
             height: outputCGImage.height,
             preservedDateTimeOriginal: preservedDateTimeOriginal
         )
+    }
+
+    static func sanitizedDestinationProperties(
+        from sourceProperties: [String: Any],
+        orientation: Int,
+        compressionQuality: Double,
+        outputPixelSize: (width: Int, height: Int)? = nil
+    ) -> [String: Any] {
+        var destinationProperties: [String: Any] = [
+            kCGImageDestinationLossyCompressionQuality as String: compressionQuality,
+            kCGImagePropertyOrientation as String: orientation,
+            kCGImagePropertyGPSDictionary as String: NSNull(),
+            kCGImagePropertyIPTCDictionary as String: NSNull()
+        ]
+
+        // Preserve EXIF dictionary (DateTimeOriginal, DateTimeDigitized, exposure/camera tags).
+        if var exifDict = sourceProperties[kCGImagePropertyExifDictionary as String] as? [String: Any] {
+            if let outputPixelSize {
+                if exifDict[kCGImagePropertyExifPixelXDimension as String] != nil {
+                    exifDict[kCGImagePropertyExifPixelXDimension as String] = outputPixelSize.width
+                }
+                if exifDict[kCGImagePropertyExifPixelYDimension as String] != nil {
+                    exifDict[kCGImagePropertyExifPixelYDimension as String] = outputPixelSize.height
+                }
+            }
+            destinationProperties[kCGImagePropertyExifDictionary as String] = exifDict
+        }
+
+        if let exifAuxDict = sourceProperties[kCGImagePropertyExifAuxDictionary as String] as? [String: Any] {
+            destinationProperties[kCGImagePropertyExifAuxDictionary as String] = exifAuxDict
+        }
+
+        // Keep only camera/device TIFF keys so ImageIO never carries over IPTC-mirrored fields
+        // (such as ImageDescription/Artist/Copyright) that re-synthesize {IPTC} on encode.
+        if let sourceTIFF = sourceProperties[kCGImagePropertyTIFFDictionary as String] as? [String: Any] {
+            var sanitizedTIFF: [String: Any] = [:]
+            for key in preservedTIFFKeys {
+                if let value = sourceTIFF[key] {
+                    sanitizedTIFF[key] = value
+                }
+            }
+            sanitizedTIFF[kCGImagePropertyTIFFOrientation as String] = orientation
+            destinationProperties[kCGImagePropertyTIFFDictionary as String] = sanitizedTIFF
+        }
+
+        return destinationProperties
     }
 
     private func decodeAndOrientImage(

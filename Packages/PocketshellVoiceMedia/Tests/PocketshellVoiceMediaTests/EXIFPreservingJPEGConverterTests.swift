@@ -207,6 +207,7 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         let tiff = try XCTUnwrap(outputProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any])
         XCTAssertEqual(tiff[kCGImagePropertyTIFFMake as String] as? String, "Apple")
         XCTAssertEqual(tiff[kCGImagePropertyTIFFModel as String] as? String, "iPhone 16 Pro")
+        XCTAssertNil(tiff[kCGImagePropertyTIFFImageDescription as String])
     }
 
     func testCameraCaptureDataBuilderStripsGPSAndIPTCWhilePreservingEXIF() throws {
@@ -220,7 +221,10 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
             ],
             kCGImagePropertyTIFFDictionary as String: [
                 kCGImagePropertyTIFFMake as String: "Apple",
-                kCGImagePropertyTIFFModel as String: "iPhone 16 Pro"
+                kCGImagePropertyTIFFModel as String: "iPhone 16 Pro",
+                kCGImagePropertyTIFFImageDescription as String: "Private TIFF caption",
+                kCGImagePropertyTIFFArtist as String: "Private Author",
+                kCGImagePropertyTIFFCopyright as String: "Private Copyright"
             ],
             kCGImagePropertyGPSDictionary as String: [
                 kCGImagePropertyGPSLatitude as String: 37.7749,
@@ -247,6 +251,15 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
         XCTAssertNil(capturedProps[kCGImagePropertyGPSDictionary as String])
         XCTAssertNil(capturedProps[kCGImagePropertyIPTCDictionary as String])
         XCTAssertEqual((capturedProps[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 6)
+
+        let capturedTIFF = try XCTUnwrap(
+            capturedProps[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        )
+        XCTAssertEqual(capturedTIFF[kCGImagePropertyTIFFMake as String] as? String, "Apple")
+        XCTAssertEqual(capturedTIFF[kCGImagePropertyTIFFModel as String] as? String, "iPhone 16 Pro")
+        XCTAssertNil(capturedTIFF[kCGImagePropertyTIFFImageDescription as String])
+        XCTAssertNil(capturedTIFF[kCGImagePropertyTIFFArtist as String])
+        XCTAssertNil(capturedTIFF[kCGImagePropertyTIFFCopyright as String])
 
         let payload = try converter.convert(imageData: capturedData)
         XCTAssertEqual(payload.width, 200)

@@ -450,11 +450,11 @@ enum CameraCaptureDataBuilder {
             return nil
         }
 
-        var properties = metadata ?? [:]
-        properties.removeValue(forKey: kCGImagePropertyGPSDictionary as String)
-        properties.removeValue(forKey: kCGImagePropertyIPTCDictionary as String)
-        properties[kCGImagePropertyOrientation as String] = orientation
-        properties[kCGImageDestinationLossyCompressionQuality as String] = 1.0
+        let properties = EXIFPreservingJPEGConverter.sanitizedDestinationProperties(
+            from: metadata ?? [:],
+            orientation: orientation,
+            compressionQuality: 1.0
+        )
 
         CGImageDestinationAddImage(destination, cgImage, properties as CFDictionary)
         guard CGImageDestinationFinalize(destination) else {
