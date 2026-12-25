@@ -66,7 +66,8 @@ Run `PocketshellCore` unit tests on an available iPhone iOS Simulator (list IDs 
 cd Packages/PocketshellCore
 xcodebuild test \
   -scheme PocketshellCore \
-  -destination "platform=iOS Simulator,id=<SIM_ID>"
+  -destination "platform=iOS Simulator,id=<SIM_ID>" \
+  -skipPackagePluginValidation
 ```
 
 Build the unsigned `.ipa` for LiveContainer + SideStore:

@@ -25,6 +25,7 @@ xcodebuild build \
   -scheme Pocketshell \
   -sdk iphoneos \
   -configuration Release \
+  -skipPackagePluginValidation \
   CODE_SIGNING_ALLOWED=NO \
   CODE_SIGNING_REQUIRED=NO \
   CODE_SIGN_IDENTITY="" \

@@ -74,6 +74,7 @@ jobs:
           xcodebuild test \
             -scheme PocketshellCore \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -skipPackagePluginValidation \
             -derivedDataPath ../../build/CoreTestDerivedData
 
       - name: Generate Xcode project and build Pocketshell for iOS Simulator
@@ -83,6 +84,7 @@ jobs:
             -project Pocketshell.xcodeproj \
             -scheme Pocketshell \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -skipPackagePluginValidation \
             -derivedDataPath build/SimDerivedData
 
       - name: Build unsigned LiveContainer IPA
