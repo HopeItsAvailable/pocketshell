@@ -680,8 +680,9 @@ private actor InternalState {
 
     private func bumpSessionID() -> UInt64 {
         sessionID &+= 1
-        activeSessionIDBox.withLock { $0 = sessionID }
-        return sessionID
+        let updatedSessionID = sessionID
+        activeSessionIDBox.withLock { $0 = updatedSessionID }
+        return updatedSessionID
     }
 
     private func tearDownCurrentSessionSync() -> SSHClientBox? {
