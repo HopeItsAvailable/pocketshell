@@ -289,6 +289,7 @@ public struct MediaIntakeSheet: View {
     }
 }
 
+// Explicit nonisolated init is required because PhotosPicker's label closure is nonisolated under Swift 6.
 private struct MediaIntakeRow: View {
     let icon: String
     let iconTint: Color
