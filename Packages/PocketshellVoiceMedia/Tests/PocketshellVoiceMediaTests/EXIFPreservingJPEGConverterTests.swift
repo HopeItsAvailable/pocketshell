@@ -7,6 +7,13 @@ import XCTest
 @testable import PocketshellVoiceMedia
 
 final class EXIFPreservingJPEGConverterTests: XCTestCase {
+    private static let allowedImageIOEXIFShadowIPTCKeys: Set<String> = [
+        kCGImagePropertyIPTCDateCreated as String,
+        kCGImagePropertyIPTCTimeCreated as String,
+        kCGImagePropertyIPTCDigitalCreationDate as String,
+        kCGImagePropertyIPTCDigitalCreationTime as String
+    ]
+
     private let converter = EXIFPreservingJPEGConverter()
 
     func testResizesLargeJPEGAndPreservesEXIFDateTimeOriginalAndTIFFTags() throws {
@@ -186,7 +193,9 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
             CGImageSourceCopyPropertiesAtIndex(sourceRef, 0, nil) as? [String: Any]
         )
         XCTAssertNotNil(sourceProps[kCGImagePropertyGPSDictionary as String])
-        XCTAssertNotNil(sourceProps[kCGImagePropertyIPTCDictionary as String])
+        let sourceIPTC = try XCTUnwrap(sourceProps[kCGImagePropertyIPTCDictionary as String] as? [String: Any])
+        XCTAssertNotNil(sourceIPTC[kCGImagePropertyIPTCCaptionAbstract as String])
+        XCTAssertNotNil(sourceIPTC[kCGImagePropertyIPTCKeywords as String])
 
         let payload = try converter.convert(
             imageData: sourceData,
@@ -198,7 +207,7 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
             CGImageSourceCopyPropertiesAtIndex(outputRef, 0, nil) as? [String: Any]
         )
         XCTAssertNil(outputProps[kCGImagePropertyGPSDictionary as String])
-        XCTAssertNil(outputProps[kCGImagePropertyIPTCDictionary as String])
+        try assertSourceIPTCStripped(in: outputProps)
 
         let exif = try XCTUnwrap(outputProps[kCGImagePropertyExifDictionary as String] as? [String: Any])
         XCTAssertEqual(exif[kCGImagePropertyExifDateTimeOriginal as String] as? String, expectedTimestamp)
@@ -249,7 +258,7 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
             CGImageSourceCopyPropertiesAtIndex(capturedRef, 0, nil) as? [String: Any]
         )
         XCTAssertNil(capturedProps[kCGImagePropertyGPSDictionary as String])
-        XCTAssertNil(capturedProps[kCGImagePropertyIPTCDictionary as String])
+        try assertSourceIPTCStripped(in: capturedProps)
         XCTAssertEqual((capturedProps[kCGImagePropertyOrientation as String] as? NSNumber)?.intValue, 6)
 
         let capturedExif = try XCTUnwrap(
@@ -350,6 +359,28 @@ final class EXIFPreservingJPEGConverterTests: XCTestCase {
     }
 
     // MARK: - Helpers
+
+    private func assertSourceIPTCStripped(
+        in properties: [String: Any],
+        file: StaticString = #filePath,
+        line: UInt = #line
+    ) throws {
+        // Apple ImageIO may synthesize 4 EXIF-timestamp-derived shadow keys in {IPTC}
+        // when reading/writing JPEGs with EXIF DateTimeOriginal/DateTimeDigitized.
+        guard let rawIPTC = properties[kCGImagePropertyIPTCDictionary as String] else {
+            return
+        }
+        let iptc = try XCTUnwrap(rawIPTC as? [String: Any], file: file, line: line)
+        XCTAssertNil(iptc[kCGImagePropertyIPTCCaptionAbstract as String], file: file, line: line)
+        XCTAssertNil(iptc[kCGImagePropertyIPTCKeywords as String], file: file, line: line)
+        let unexpectedKeys = Set(iptc.keys).subtracting(Self.allowedImageIOEXIFShadowIPTCKeys)
+        XCTAssertTrue(
+            unexpectedKeys.isEmpty,
+            "Unexpected IPTC keys survived: \(unexpectedKeys.sorted())",
+            file: file,
+            line: line
+        )
+    }
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Date {
         var calendar = Calendar(identifier: .gregorian)
