@@ -205,7 +205,7 @@ public struct MediaIntakeSheet: View {
                 await coordinator.uploadImageData(data)
             }
         } label: {
-            intakeRow(
+            MediaIntakeRow(
                 icon: "doc.on.clipboard.fill",
                 iconTint: VoiceMediaTheme.mintAccent,
                 title: "Paste Image from Clipboard",
@@ -218,7 +218,7 @@ public struct MediaIntakeSheet: View {
 
     private var photoLibraryPickerButton: some View {
         PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
-            intakeRow(
+            MediaIntakeRow(
                 icon: "photo.on.rectangle.angled",
                 iconTint: VoiceMediaTheme.mintAccent,
                 title: "Photo Library",
@@ -238,7 +238,7 @@ public struct MediaIntakeSheet: View {
             }
             showingCamera = true
         } label: {
-            intakeRow(
+            MediaIntakeRow(
                 icon: "camera.fill",
                 iconTint: VoiceMediaTheme.primaryText,
                 title: "Take Photo",
@@ -249,13 +249,68 @@ public struct MediaIntakeSheet: View {
         .buttonStyle(.plain)
     }
 
-    private func intakeRow(
+    private var footerHint: some View {
+        let qualityPercent = Int((coordinator.configuration.conversionOptions.quality * 100).rounded())
+        let capText = coordinator.configuration.conversionOptions.maxDimension.map { "max \($0)px" } ?? "full res"
+        return Text("JPEG \(qualityPercent)% · \(capText) · auto-inserts escaped remote path")
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundStyle(VoiceMediaTheme.secondaryText.opacity(0.85))
+    }
+
+    private func handleCameraDismissed() {
+        guard let outcome = pendingCameraOutcome else { return }
+        pendingCameraOutcome = nil
+
+        switch outcome {
+        case let .captured(data):
+            dismiss()
+            Task {
+                await coordinator.uploadImageData(data)
+            }
+        case let .failed(message):
+            coordinator.reportIntakeFailure(message)
+            dismiss()
+        }
+    }
+
+    private func handleSelectedPhotoItem(_ item: PhotosPickerItem) async {
+        do {
+            guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
+                coordinator.reportIntakeFailure("Could not load raw image data from Photo Library.")
+                dismiss()
+                return
+            }
+            dismiss()
+            await coordinator.uploadImageData(data)
+        } catch {
+            coordinator.reportIntakeFailure("Photo Library error: \(error.localizedDescription)")
+            dismiss()
+        }
+    }
+}
+
+private struct MediaIntakeRow: View {
+    let icon: String
+    let iconTint: Color
+    let title: String
+    let subtitle: String
+    let highlighted: Bool
+
+    nonisolated init(
         icon: String,
         iconTint: Color,
         title: String,
         subtitle: String,
         highlighted: Bool
-    ) -> some View {
+    ) {
+        self.icon = icon
+        self.iconTint = iconTint
+        self.title = title
+        self.subtitle = subtitle
+        self.highlighted = highlighted
+    }
+
+    var body: some View {
         HStack(spacing: 14) {
             Image(systemName: icon)
                 .font(.system(size: 18, weight: .semibold))
@@ -302,45 +357,6 @@ public struct MediaIntakeSheet: View {
                     lineWidth: 1
                 )
         )
-    }
-
-    private var footerHint: some View {
-        let qualityPercent = Int((coordinator.configuration.conversionOptions.quality * 100).rounded())
-        let capText = coordinator.configuration.conversionOptions.maxDimension.map { "max \($0)px" } ?? "full res"
-        return Text("JPEG \(qualityPercent)% · \(capText) · auto-inserts escaped remote path")
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundStyle(VoiceMediaTheme.secondaryText.opacity(0.85))
-    }
-
-    private func handleCameraDismissed() {
-        guard let outcome = pendingCameraOutcome else { return }
-        pendingCameraOutcome = nil
-
-        switch outcome {
-        case let .captured(data):
-            dismiss()
-            Task {
-                await coordinator.uploadImageData(data)
-            }
-        case let .failed(message):
-            coordinator.reportIntakeFailure(message)
-            dismiss()
-        }
-    }
-
-    private func handleSelectedPhotoItem(_ item: PhotosPickerItem) async {
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
-                coordinator.reportIntakeFailure("Could not load raw image data from Photo Library.")
-                dismiss()
-                return
-            }
-            dismiss()
-            await coordinator.uploadImageData(data)
-        } catch {
-            coordinator.reportIntakeFailure("Photo Library error: \(error.localizedDescription)")
-            dismiss()
-        }
     }
 }
 
