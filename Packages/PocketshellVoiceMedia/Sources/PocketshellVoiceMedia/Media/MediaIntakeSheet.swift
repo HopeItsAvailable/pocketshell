@@ -214,6 +214,7 @@ public struct MediaIntakeSheet: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("media.intake.clipboard")
     }
 
     private var photoLibraryPickerButton: some View {
@@ -227,6 +228,7 @@ public struct MediaIntakeSheet: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("media.intake.photoLibrary")
     }
 
     private var cameraActionButton: some View {
@@ -247,6 +249,7 @@ public struct MediaIntakeSheet: View {
             )
         }
         .buttonStyle(.plain)
+        .accessibilityIdentifier("media.intake.camera")
     }
 
     private var footerHint: some View {

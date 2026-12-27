@@ -50,6 +50,9 @@ public struct UploadProgressBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .bannerChrome(borderColor: VoiceMediaTheme.hairlineBorder)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Preparing EXIF-safe JPEG…")
+        .accessibilityIdentifier("media.upload.converting")
     }
 
     private func uploadingBanner(progress: Double, filename: String) -> some View {
@@ -82,7 +85,9 @@ public struct UploadProgressBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .bannerChrome(borderColor: VoiceMediaTheme.mintAccent.opacity(0.35))
+        .accessibilityElement(children: .combine)
         .accessibilityLabel("Uploading \(filename), \(percent) percent")
+        .accessibilityIdentifier("media.upload.uploading")
     }
 
     private func succeededBanner(injectedPath: String) -> some View {
@@ -102,6 +107,8 @@ public struct UploadProgressBanner: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("media.upload.succeeded")
 
             Spacer(minLength: 4)
 
@@ -118,6 +125,7 @@ public struct UploadProgressBanner: View {
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(VoiceMediaTheme.coralAccent)
                 .padding(.top, 1)
+                .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
                 Text("SFTP upload failed")
@@ -130,6 +138,9 @@ public struct UploadProgressBanner: View {
                     .lineLimit(3)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("SFTP upload failed: \(message)")
+            .accessibilityIdentifier("media.upload.failed")
 
             Spacer(minLength: 4)
 
@@ -138,7 +149,6 @@ public struct UploadProgressBanner: View {
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
         .bannerChrome(borderColor: VoiceMediaTheme.coralAccent.opacity(0.6))
-        .accessibilityLabel("SFTP upload failed: \(message)")
     }
 
     private var dismissButton: some View {
@@ -153,6 +163,7 @@ public struct UploadProgressBanner: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Dismiss upload banner")
+        .accessibilityIdentifier("media.upload.dismiss")
     }
 }
 

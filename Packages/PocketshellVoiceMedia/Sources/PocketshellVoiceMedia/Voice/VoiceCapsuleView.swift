@@ -70,8 +70,10 @@ public struct VoiceCapsuleView: View {
                 .strokeBorder(VoiceMediaTheme.hairlineBorder, lineWidth: 1)
         )
         .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 6)
+        .accessibilityElement(children: .combine)
         .accessibilityLabel("Live voice transcript")
         .accessibilityValue(text)
+        .accessibilityIdentifier("voice.capsule.transcriptPill")
     }
 
     private var autoEnterHintPill: some View {
@@ -121,6 +123,7 @@ public struct VoiceCapsuleView: View {
                 .foregroundStyle(VoiceMediaTheme.primaryText)
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier("voice.capsule.errorMessage")
 
             Button {
                 stateMachine.dismissError()
@@ -133,6 +136,7 @@ public struct VoiceCapsuleView: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("Dismiss voice error")
+            .accessibilityIdentifier("voice.capsule.dismissError")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -212,6 +216,7 @@ public struct VoiceCapsuleView: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Cancel voice input")
+        .accessibilityIdentifier("voice.capsule.cancel")
     }
 
     private var insertOnlyButton: some View {
@@ -244,6 +249,7 @@ public struct VoiceCapsuleView: View {
         .buttonStyle(.plain)
         .disabled(!canCommit)
         .accessibilityLabel("Insert transcript without Enter")
+        .accessibilityIdentifier("voice.capsule.insertOnly")
     }
 
     private var insertAndEnterButton: some View {
@@ -273,6 +279,7 @@ public struct VoiceCapsuleView: View {
         .buttonStyle(.plain)
         .disabled(!canCommit)
         .accessibilityLabel("Insert transcript and press Enter")
+        .accessibilityIdentifier("voice.capsule.insertAndEnter")
     }
 
     private var statusLabel: some View {
@@ -429,5 +436,6 @@ public struct VoicePushToTalkButton: View {
                 }
             }
             .accessibilityLabel("Hold to speak")
+            .accessibilityIdentifier("voice.pushToTalk.button")
     }
 }
