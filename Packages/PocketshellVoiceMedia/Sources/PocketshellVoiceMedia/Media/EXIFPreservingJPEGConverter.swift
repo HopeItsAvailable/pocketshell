@@ -99,7 +99,7 @@ public enum ImageFilenameGenerator {
 
 /// Converts HEIC, PNG, JPEG, and other ImageIO-supported images into upright JPEG files
 /// while strictly preserving EXIF (`DateTimeOriginal`, `DateTimeDigitized`, camera tags)
-/// and camera/device TIFF metadata (normalizing orientation to upright), and stripping GPS and IPTC metadata.
+/// and camera/device TIFF metadata (normalizing orientation to upright), and stripping GPS and source IPTC metadata.
 public struct EXIFPreservingJPEGConverter: Sendable {
     private static let preservedTIFFKeys: [String] = [
         kCGImagePropertyTIFFMake as String,
