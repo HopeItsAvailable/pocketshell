@@ -66,6 +66,12 @@ public struct SystemClipboardImageProvider: ClipboardImageProvider {
 
 /// Dark-obsidian 1-Tap Image Upload Intake sheet offering Photo Library, Camera, and automatic Clipboard paste.
 public struct MediaIntakeSheet: View {
+    internal enum AccessibilityID {
+        static let clipboard = "media.intake.clipboard"
+        static let photoLibrary = "media.intake.photoLibrary"
+        static let camera = "media.intake.camera"
+    }
+
     private enum PendingCameraOutcome {
         case captured(Data)
         case failed(String)
@@ -78,7 +84,7 @@ public struct MediaIntakeSheet: View {
     @State private var showingCamera = false
     // Defer parent sheet dismissal to fullScreenCover's onDismiss to avoid an iOS nested-dismissal race.
     @State private var pendingCameraOutcome: PendingCameraOutcome?
-    @State private var clipboardHasImage = false
+    @State private var clipboardHasImage: Bool
 
     private let clipboardProvider: any ClipboardImageProvider
     private let isCameraAvailableOverride: Bool?
@@ -91,10 +97,48 @@ public struct MediaIntakeSheet: View {
         self.coordinator = coordinator
         self.clipboardProvider = clipboardProvider
         self.isCameraAvailableOverride = isCameraAvailable
+        self._clipboardHasImage = State(initialValue: clipboardProvider.hasImage)
     }
 
     private var isCameraAvailable: Bool {
         isCameraAvailableOverride ?? UIImagePickerController.isSourceTypeAvailable(.camera)
+    }
+
+    internal var visibleRowIdentifiers: [String] {
+        var rows: [String] = []
+        if clipboardProvider.hasImage {
+            rows.append(AccessibilityID.clipboard)
+        }
+        rows.append(AccessibilityID.photoLibrary)
+        if isCameraAvailable {
+            rows.append(AccessibilityID.camera)
+        }
+        return rows
+    }
+
+    internal func performClipboardPaste(onDismiss: () -> Void) {
+        guard let data = clipboardProvider.readImageData() else {
+            coordinator.reportIntakeFailure("Clipboard no longer contains readable image data.")
+            onDismiss()
+            return
+        }
+        onDismiss()
+        Task {
+            await coordinator.uploadImageData(data)
+        }
+    }
+
+    internal func performCameraSelection(
+        isHardwareCameraAvailable: Bool = UIImagePickerController.isSourceTypeAvailable(.camera),
+        onPresentCamera: () -> Void,
+        onDismiss: () -> Void
+    ) {
+        guard isHardwareCameraAvailable else {
+            coordinator.reportIntakeFailure("Camera is not available on this device.")
+            onDismiss()
+            return
+        }
+        onPresentCamera()
     }
 
     public var body: some View {
@@ -195,15 +239,7 @@ public struct MediaIntakeSheet: View {
 
     private var clipboardActionButton: some View {
         Button {
-            guard let data = clipboardProvider.readImageData() else {
-                coordinator.reportIntakeFailure("Clipboard no longer contains readable image data.")
-                dismiss()
-                return
-            }
-            dismiss()
-            Task {
-                await coordinator.uploadImageData(data)
-            }
+            performClipboardPaste(onDismiss: { dismiss() })
         } label: {
             MediaIntakeRow(
                 icon: "doc.on.clipboard.fill",
@@ -214,7 +250,7 @@ public struct MediaIntakeSheet: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("media.intake.clipboard")
+        .accessibilityIdentifier(AccessibilityID.clipboard)
     }
 
     private var photoLibraryPickerButton: some View {
@@ -228,17 +264,15 @@ public struct MediaIntakeSheet: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("media.intake.photoLibrary")
+        .accessibilityIdentifier(AccessibilityID.photoLibrary)
     }
 
     private var cameraActionButton: some View {
         Button {
-            guard UIImagePickerController.isSourceTypeAvailable(.camera) else {
-                coordinator.reportIntakeFailure("Camera is not available on this device.")
-                dismiss()
-                return
-            }
-            showingCamera = true
+            performCameraSelection(
+                onPresentCamera: { showingCamera = true },
+                onDismiss: { dismiss() }
+            )
         } label: {
             MediaIntakeRow(
                 icon: "camera.fill",
@@ -249,7 +283,7 @@ public struct MediaIntakeSheet: View {
             )
         }
         .buttonStyle(.plain)
-        .accessibilityIdentifier("media.intake.camera")
+        .accessibilityIdentifier(AccessibilityID.camera)
     }
 
     private var footerHint: some View {

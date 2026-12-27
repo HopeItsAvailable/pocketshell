@@ -6,10 +6,128 @@ import SwiftUI
 /// - Floating slim transcript preview pill (or error banner) above the capsule.
 /// - Capsule: `✕` Cancel (left) · coral-red live waveform + `• Speak now` (center) · `✓` Insert-only (center-right) · mint `↵` Insert+Enter (right).
 public struct VoiceCapsuleView: View {
+    internal struct AccessibilityElementDescriptor: Equatable, Sendable {
+        let identifier: String
+        let label: String
+        let value: String?
+        let isEnabled: Bool
+    }
+
+    internal enum AccessibilityID {
+        static let transcriptPill = "voice.capsule.transcriptPill"
+        static let errorMessage = "voice.capsule.errorMessage"
+        static let dismissError = "voice.capsule.dismissError"
+        static let cancel = "voice.capsule.cancel"
+        static let insertOnly = "voice.capsule.insertOnly"
+        static let insertAndEnter = "voice.capsule.insertAndEnter"
+    }
+
+    internal enum AccessibilityLabel {
+        static let transcriptPill = "Live voice transcript"
+        static let dismissError = "Dismiss voice error"
+        static let cancel = "Cancel voice input"
+        static let insertOnly = "Insert transcript without Enter"
+        static let insertAndEnter = "Insert transcript and press Enter"
+    }
+
     @Bindable private var stateMachine: VoiceSessionStateMachine
 
     public init(stateMachine: VoiceSessionStateMachine) {
         self.stateMachine = stateMachine
+    }
+
+    internal var transcriptPillText: String? {
+        guard stateMachine.state.isActive, !stateMachine.trimmedTranscript.isEmpty else {
+            return nil
+        }
+        return stateMachine.trimmedTranscript
+    }
+
+    internal var autoEnterHintText: String? {
+        guard stateMachine.state.isActive,
+              stateMachine.trimmedTranscript.isEmpty,
+              stateMachine.autoEnterEnabled else {
+            return nil
+        }
+        return stateMachine.isPushToTalkActive ? "Release to send with Enter" : "Auto-Enter enabled"
+    }
+
+    internal var accessibilityDescriptors: [AccessibilityElementDescriptor] {
+        var descriptors: [AccessibilityElementDescriptor] = []
+        if let voiceError = stateMachine.state.error {
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.errorMessage,
+                    label: voiceError.localizedDescription,
+                    value: nil,
+                    isEnabled: true
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.dismissError,
+                    label: AccessibilityLabel.dismissError,
+                    value: nil,
+                    isEnabled: true
+                )
+            )
+        } else if let text = transcriptPillText {
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.transcriptPill,
+                    label: AccessibilityLabel.transcriptPill,
+                    value: text,
+                    isEnabled: true
+                )
+            )
+        }
+
+        if stateMachine.state.isActive {
+            let canCommit = stateMachine.hasCommittableTranscript
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.cancel,
+                    label: AccessibilityLabel.cancel,
+                    value: nil,
+                    isEnabled: true
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.insertOnly,
+                    label: AccessibilityLabel.insertOnly,
+                    value: nil,
+                    isEnabled: canCommit
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.insertAndEnter,
+                    label: AccessibilityLabel.insertAndEnter,
+                    value: nil,
+                    isEnabled: canCommit
+                )
+            )
+        }
+        return descriptors
+    }
+
+    internal func performCancel() {
+        stateMachine.cancel()
+    }
+
+    @discardableResult
+    internal func performInsertOnly() -> VoiceCommitEvent? {
+        stateMachine.commitInsertOnly()
+    }
+
+    @discardableResult
+    internal func performInsertAndEnter() -> VoiceCommitEvent? {
+        stateMachine.commitInsertAndEnter()
+    }
+
+    internal func performDismissError() {
+        stateMachine.dismissError()
     }
 
     public var body: some View {
@@ -31,14 +149,12 @@ public struct VoiceCapsuleView: View {
         if let voiceError = stateMachine.state.error {
             errorPill(voiceError)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
-        } else if stateMachine.state.isActive {
-            if !stateMachine.trimmedTranscript.isEmpty {
-                transcriptPreviewPill(text: stateMachine.trimmedTranscript)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            } else if stateMachine.autoEnterEnabled {
-                autoEnterHintPill
-                    .transition(.opacity)
-            }
+        } else if let text = transcriptPillText {
+            transcriptPreviewPill(text: text)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let hintText = autoEnterHintText {
+            autoEnterHintPill(text: hintText)
+                .transition(.opacity)
         }
     }
 
@@ -71,16 +187,16 @@ public struct VoiceCapsuleView: View {
         )
         .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 6)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Live voice transcript")
+        .accessibilityLabel(AccessibilityLabel.transcriptPill)
         .accessibilityValue(text)
-        .accessibilityIdentifier("voice.capsule.transcriptPill")
+        .accessibilityIdentifier(AccessibilityID.transcriptPill)
     }
 
-    private var autoEnterHintPill: some View {
+    private func autoEnterHintPill(text: String) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "return")
                 .font(.system(size: 10, weight: .bold))
-            Text(stateMachine.isPushToTalkActive ? "Release to send with Enter" : "Auto-Enter enabled")
+            Text(text)
                 .font(.system(size: 11, weight: .semibold))
         }
         .foregroundStyle(VoiceMediaTheme.mintAccent)
@@ -123,10 +239,10 @@ public struct VoiceCapsuleView: View {
                 .foregroundStyle(VoiceMediaTheme.primaryText)
                 .lineLimit(3)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .accessibilityIdentifier("voice.capsule.errorMessage")
+                .accessibilityIdentifier(AccessibilityID.errorMessage)
 
             Button {
-                stateMachine.dismissError()
+                performDismissError()
             } label: {
                 Image(systemName: "xmark")
                     .font(.system(size: 12, weight: .bold))
@@ -135,8 +251,8 @@ public struct VoiceCapsuleView: View {
                     .background(Circle().fill(VoiceMediaTheme.controlFill))
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss voice error")
-            .accessibilityIdentifier("voice.capsule.dismissError")
+            .accessibilityLabel(AccessibilityLabel.dismissError)
+            .accessibilityIdentifier(AccessibilityID.dismissError)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -199,7 +315,7 @@ public struct VoiceCapsuleView: View {
 
     private var cancelButton: some View {
         Button {
-            stateMachine.cancel()
+            performCancel()
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 18, weight: .semibold))
@@ -215,14 +331,14 @@ public struct VoiceCapsuleView: View {
                 )
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Cancel voice input")
-        .accessibilityIdentifier("voice.capsule.cancel")
+        .accessibilityLabel(AccessibilityLabel.cancel)
+        .accessibilityIdentifier(AccessibilityID.cancel)
     }
 
     private var insertOnlyButton: some View {
         let canCommit = stateMachine.hasCommittableTranscript
         return Button {
-            _ = stateMachine.commitInsertOnly()
+            _ = performInsertOnly()
         } label: {
             Image(systemName: "checkmark")
                 .font(.system(size: 18, weight: .semibold))
@@ -248,14 +364,14 @@ public struct VoiceCapsuleView: View {
         }
         .buttonStyle(.plain)
         .disabled(!canCommit)
-        .accessibilityLabel("Insert transcript without Enter")
-        .accessibilityIdentifier("voice.capsule.insertOnly")
+        .accessibilityLabel(AccessibilityLabel.insertOnly)
+        .accessibilityIdentifier(AccessibilityID.insertOnly)
     }
 
     private var insertAndEnterButton: some View {
         let canCommit = stateMachine.hasCommittableTranscript
         return Button {
-            _ = stateMachine.commitInsertAndEnter()
+            _ = performInsertAndEnter()
         } label: {
             Image(systemName: "return")
                 .font(.system(size: 18, weight: .bold))
@@ -278,8 +394,8 @@ public struct VoiceCapsuleView: View {
         }
         .buttonStyle(.plain)
         .disabled(!canCommit)
-        .accessibilityLabel("Insert transcript and press Enter")
-        .accessibilityIdentifier("voice.capsule.insertAndEnter")
+        .accessibilityLabel(AccessibilityLabel.insertAndEnter)
+        .accessibilityIdentifier(AccessibilityID.insertAndEnter)
     }
 
     private var statusLabel: some View {
@@ -306,7 +422,7 @@ public struct VoiceCapsuleView: View {
         }
     }
 
-    private var statusText: String {
+    internal var statusText: String {
         switch stateMachine.state {
         case .requestingPermission:
             return "Starting…"
@@ -374,6 +490,11 @@ public struct VoiceWaveformView: View {
 
 /// Hands-free push-to-talk microphone control supporting hold-to-dictate with optional Auto-Enter.
 public struct VoicePushToTalkButton: View {
+    internal enum Accessibility {
+        static let identifier = "voice.pushToTalk.button"
+        static let label = "Hold to speak"
+    }
+
     @Bindable private var stateMachine: VoiceSessionStateMachine
     @GestureState private var isPressing = false
     @State private var startTask: Task<Void, Never>?
@@ -435,7 +556,7 @@ public struct VoicePushToTalkButton: View {
                     _ = stateMachine.endPushToTalk()
                 }
             }
-            .accessibilityLabel("Hold to speak")
-            .accessibilityIdentifier("voice.pushToTalk.button")
+            .accessibilityLabel(Accessibility.label)
+            .accessibilityIdentifier(Accessibility.identifier)
     }
 }

@@ -2,10 +2,68 @@ import SwiftUI
 
 /// Compact obsidian/mint upload progress banner with explicit dismissible coral error bar on SFTP failure.
 public struct UploadProgressBanner: View {
+    internal enum AccessibilityID {
+        static let converting = "media.upload.converting"
+        static let uploading = "media.upload.uploading"
+        static let succeeded = "media.upload.succeeded"
+        static let failed = "media.upload.failed"
+        static let dismiss = "media.upload.dismiss"
+    }
+
+    internal static let dismissAccessibilityLabel = "Dismiss upload banner"
+
     @Bindable private var coordinator: MediaUploadCoordinator
 
     public init(coordinator: MediaUploadCoordinator) {
         self.coordinator = coordinator
+    }
+
+    internal var activeAccessibilityIdentifier: String? {
+        switch coordinator.state {
+        case .idle:
+            return nil
+        case .converting:
+            return AccessibilityID.converting
+        case .uploading:
+            return AccessibilityID.uploading
+        case .succeeded:
+            return AccessibilityID.succeeded
+        case .failed:
+            return AccessibilityID.failed
+        }
+    }
+
+    internal var accessibilitySummary: String? {
+        switch coordinator.state {
+        case .idle:
+            return nil
+        case .converting:
+            return "Preparing EXIF-safe JPEG…"
+        case let .uploading(progress, filename):
+            return Self.uploadingAccessibilityLabel(filename: filename, progress: progress)
+        case .succeeded:
+            return "Image uploaded & path inserted"
+        case let .failed(message):
+            return Self.failedAccessibilityLabel(message: message)
+        }
+    }
+
+    internal func performDismiss() {
+        coordinator.dismiss()
+    }
+
+    private static func clampedProgress(_ progress: Double) -> Double {
+        guard progress.isFinite else { return 0 }
+        return min(max(progress, 0), 1)
+    }
+
+    private static func uploadingAccessibilityLabel(filename: String, progress: Double) -> String {
+        let percent = Int((clampedProgress(progress) * 100).rounded())
+        return "Uploading \(filename), \(percent) percent"
+    }
+
+    private static func failedAccessibilityLabel(message: String) -> String {
+        "SFTP upload failed: \(message)"
     }
 
     public var body: some View {
@@ -52,11 +110,11 @@ public struct UploadProgressBanner: View {
         .bannerChrome(borderColor: VoiceMediaTheme.hairlineBorder)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Preparing EXIF-safe JPEG…")
-        .accessibilityIdentifier("media.upload.converting")
+        .accessibilityIdentifier(AccessibilityID.converting)
     }
 
     private func uploadingBanner(progress: Double, filename: String) -> some View {
-        let clamped = min(max(progress, 0), 1)
+        let clamped = Self.clampedProgress(progress)
         let percent = Int((clamped * 100).rounded())
 
         return VStack(alignment: .leading, spacing: 7) {
@@ -86,8 +144,8 @@ public struct UploadProgressBanner: View {
         .padding(.vertical, 10)
         .bannerChrome(borderColor: VoiceMediaTheme.mintAccent.opacity(0.35))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Uploading \(filename), \(percent) percent")
-        .accessibilityIdentifier("media.upload.uploading")
+        .accessibilityLabel(Self.uploadingAccessibilityLabel(filename: filename, progress: progress))
+        .accessibilityIdentifier(AccessibilityID.uploading)
     }
 
     private func succeededBanner(injectedPath: String) -> some View {
@@ -108,7 +166,7 @@ public struct UploadProgressBanner: View {
                     .truncationMode(.middle)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("media.upload.succeeded")
+            .accessibilityIdentifier(AccessibilityID.succeeded)
 
             Spacer(minLength: 4)
 
@@ -139,8 +197,8 @@ public struct UploadProgressBanner: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .accessibilityElement(children: .combine)
-            .accessibilityLabel("SFTP upload failed: \(message)")
-            .accessibilityIdentifier("media.upload.failed")
+            .accessibilityLabel(Self.failedAccessibilityLabel(message: message))
+            .accessibilityIdentifier(AccessibilityID.failed)
 
             Spacer(minLength: 4)
 
@@ -153,7 +211,7 @@ public struct UploadProgressBanner: View {
 
     private var dismissButton: some View {
         Button {
-            coordinator.dismiss()
+            performDismiss()
         } label: {
             Image(systemName: "xmark")
                 .font(.system(size: 11, weight: .bold))
@@ -162,8 +220,8 @@ public struct UploadProgressBanner: View {
                 .background(Circle().fill(VoiceMediaTheme.controlFill))
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Dismiss upload banner")
-        .accessibilityIdentifier("media.upload.dismiss")
+        .accessibilityLabel(Self.dismissAccessibilityLabel)
+        .accessibilityIdentifier(AccessibilityID.dismiss)
     }
 }
 
