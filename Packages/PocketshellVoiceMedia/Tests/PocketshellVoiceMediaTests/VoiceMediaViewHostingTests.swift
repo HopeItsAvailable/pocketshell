@@ -1,0 +1,669 @@
+import AVFoundation
+import CoreGraphics
+import ImageIO
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import XCTest
+@testable import PocketshellVoiceMedia
+
+private struct NonAnimatedHost<Content: View>: View {
+    let content: Content
+
+    var body: some View {
+        content
+            .transaction { transaction in
+                transaction.animation = nil
+                transaction.disablesAnimations = true
+            }
+    }
+}
+
+@MainActor
+private final class HostedViewHarness<Content: View> {
+    let rootView: Content
+    let size: CGSize
+    let window: UIWindow
+    let controller: UIHostingController<NonAnimatedHost<Content>>
+
+    init(rootView: Content, size: CGSize = CGSize(width: 390, height: 844)) {
+        self.rootView = rootView
+        self.size = size
+        self.window = UIWindow(frame: CGRect(origin: .zero, size: size))
+        self.window.backgroundColor = UIColor(red: 0.043, green: 0.055, blue: 0.078, alpha: 1.0)
+        self.controller = UIHostingController(rootView: NonAnimatedHost(content: rootView))
+        self.controller.safeAreaRegions = []
+        self.controller.view.frame = self.window.bounds
+        self.controller.view.backgroundColor = .clear
+        self.window.rootViewController = self.controller
+        self.window.makeKeyAndVisible()
+        pumpLayout()
+    }
+
+    func pumpLayout(duration: TimeInterval = 0.04) {
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(duration))
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+    }
+
+    func fittingSize(width: CGFloat? = nil) -> CGSize {
+        controller.view.setNeedsLayout()
+        controller.view.layoutIfNeeded()
+        return controller.sizeThatFits(
+            in: CGSize(width: width ?? size.width, height: UIView.layoutFittingExpandedSize.height)
+        )
+    }
+
+    func waitUntilHeight(
+        width: CGFloat? = nil,
+        timeout: TimeInterval = 1.5,
+        matching predicate: (CGFloat) -> Bool
+    ) -> CGFloat? {
+        let targetWidth = width ?? size.width
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            let height = fittingSize(width: targetWidth).height
+            if predicate(height) {
+                return height
+            }
+            if Date() >= deadline {
+                return nil
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        }
+    }
+
+    func renderCGImage(width: CGFloat? = nil) -> CGImage? {
+        let targetWidth = width ?? size.width
+        let renderer = ImageRenderer(
+            content: NonAnimatedHost(content: rootView)
+                .frame(width: targetWidth)
+                .background(VoiceMediaTheme.obsidianBackground)
+        )
+        renderer.scale = 2.0
+        return renderer.cgImage
+    }
+
+    func tearDown() {
+        window.isHidden = true
+        window.rootViewController = nil
+    }
+}
+
+@MainActor
+private final class StubClipboardProvider: ClipboardImageProvider {
+    let imagePresent: Bool
+    let dataToReturn: Data?
+    private(set) var readCallCount = 0
+
+    init(hasImage: Bool, data: Data?) {
+        self.imagePresent = hasImage
+        self.dataToReturn = data
+    }
+
+    var hasImage: Bool {
+        imagePresent
+    }
+
+    func readImageData() -> Data? {
+        readCallCount += 1
+        return dataToReturn
+    }
+}
+
+private actor ImmediateMockTransport: MediaUploadTransport {
+    private(set) var uploadedFilenames: [String] = []
+    private(set) var uploadedByteCounts: [Int] = []
+
+    func upload(
+        data: Data,
+        remoteDirectory: String,
+        filename: String,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> String {
+        uploadedFilenames.append(filename)
+        uploadedByteCounts.append(data.count)
+        onProgress(0.5)
+        onProgress(1.0)
+        return "\(remoteDirectory)/\(filename)"
+    }
+}
+
+private enum FailingHostingSFTPError: LocalizedError, Sendable {
+    case refused(String)
+
+    var errorDescription: String? {
+        switch self {
+        case let .refused(message):
+            return message
+        }
+    }
+}
+
+private struct FailingMockTransport: MediaUploadTransport {
+    let message: String
+
+    func upload(
+        data: Data,
+        remoteDirectory: String,
+        filename: String,
+        onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws -> String {
+        throw FailingHostingSFTPError.refused(message)
+    }
+}
+
+@MainActor
+final class VoiceMediaViewHostingTests: XCTestCase {
+    // MARK: - VoiceCapsuleView
+
+    func testVoiceCapsuleViewRendersTranscriptPillAccessibilityAndCommitActions() async throws {
+        var committed: [VoiceCommitEvent] = []
+        let stateMachine = VoiceSessionStateMachine(
+            haptics: NoOpVoiceHaptics(),
+            onCommit: { committed.append($0) }
+        )
+
+        let capsuleView = VoiceCapsuleView(stateMachine: stateMachine)
+        let harness = HostedViewHarness(
+            rootView: capsuleView,
+            size: CGSize(width: 390, height: 220)
+        )
+        defer { harness.tearDown() }
+
+        // Idle state collapses cleanly with no active accessibility controls.
+        let idleHeight = try XCTUnwrap(harness.waitUntilHeight { $0 <= 1 })
+        XCTAssertLessThanOrEqual(idleHeight, 1)
+        XCTAssertTrue(capsuleView.accessibilityDescriptors.isEmpty)
+
+        // Start listening without transcript: capsule mounts, commit buttons disabled, cancel enabled.
+        await stateMachine.startListening()
+        stateMachine.updateAudioLevel(0.65)
+
+        let listeningHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > 50 })
+        XCTAssertGreaterThan(listeningHeight, 50)
+        XCTAssertEqual(capsuleView.statusText, "Speak now")
+        XCTAssertNil(capsuleView.transcriptPillText)
+
+        let listeningDescriptors = capsuleView.accessibilityDescriptors
+        let cancelDescriptor = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.cancel" })
+        let disabledInsertOnly = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.insertOnly" })
+        let disabledInsertEnter = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.insertAndEnter" })
+        XCTAssertEqual(cancelDescriptor.label, "Cancel voice input")
+        XCTAssertTrue(cancelDescriptor.isEnabled)
+        XCTAssertEqual(disabledInsertOnly.label, "Insert transcript without Enter")
+        XCTAssertFalse(disabledInsertOnly.isEnabled)
+        XCTAssertEqual(disabledInsertEnter.label, "Insert transcript and press Enter")
+        XCTAssertFalse(disabledInsertEnter.isEnabled)
+        XCTAssertNil(listeningDescriptors.first { $0.identifier == "voice.capsule.transcriptPill" })
+
+        let listeningImage = try XCTUnwrap(harness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(listeningImage, match: Self.isCoralAccent))
+
+        // Populate partial transcript -> floating preview pill expands hosted layout and enables commits.
+        stateMachine.updatePartial("git status")
+
+        let withPillHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > listeningHeight + 20 })
+        XCTAssertGreaterThan(withPillHeight, listeningHeight + 20)
+
+        let activeDescriptors = capsuleView.accessibilityDescriptors
+        let transcriptPill = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.transcriptPill" })
+        XCTAssertEqual(transcriptPill.label, "Live voice transcript")
+        XCTAssertEqual(transcriptPill.value, "git status")
+
+        let enabledInsertOnly = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.insertOnly" })
+        let enabledInsertEnter = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.insertAndEnter" })
+        XCTAssertTrue(enabledInsertOnly.isEnabled)
+        XCTAssertTrue(enabledInsertEnter.isEnabled)
+
+        let activeImage = try XCTUnwrap(harness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(activeImage, match: Self.isCoralAccent))
+        XCTAssertTrue(imageContainsAccent(activeImage, match: Self.isMintAccent))
+
+        // Trigger ✓ insert-only action -> commits without Enter and collapses capsule to idle.
+        XCTAssertEqual(capsuleView.performInsertOnly(), VoiceCommitEvent(text: "git status", sendEnter: false))
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
+        XCTAssertEqual(committed, [VoiceCommitEvent(text: "git status", sendEnter: false)])
+        XCTAssertEqual(stateMachine.state, .idle)
+
+        // Start again and trigger mint ↵ insert+Enter action.
+        await stateMachine.startListening()
+        stateMachine.updatePartial("ls -la")
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > 50 })
+
+        XCTAssertEqual(capsuleView.performInsertAndEnter(), VoiceCommitEvent(text: "ls -la", sendEnter: true))
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
+        XCTAssertEqual(committed.last, VoiceCommitEvent(text: "ls -la", sendEnter: true))
+        XCTAssertEqual(committed.last?.terminalPayload, "ls -la\r")
+        XCTAssertEqual(stateMachine.state, .idle)
+
+        // Start again and trigger ✕ cancel action -> transcript discarded, nothing committed.
+        let countBeforeCancel = committed.count
+        await stateMachine.startListening()
+        stateMachine.updatePartial("rm -rf /tmp/oops")
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > 50 })
+
+        capsuleView.performCancel()
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
+        XCTAssertEqual(committed.count, countBeforeCancel)
+        XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertEqual(stateMachine.transcript, "")
+    }
+
+    func testVoiceCapsuleViewSurfacesAndDismissesErrorBanner() async throws {
+        let deniedBackend = AppleSpeechVoiceEngine(
+            locale: Locale(identifier: "en_US"),
+            dependencies: AppleSpeechVoiceEngine.Dependencies(
+                requestRecordPermission: { false },
+                requestSpeechAuthorization: { true },
+                makeRecognizer: { _ in nil },
+                makeAudioSession: { DummyNoOpAudioSession() },
+                makeAudioEngine: { DummyNoOpAudioEngine() }
+            )
+        )
+        let stateMachine = VoiceSessionStateMachine(
+            backend: deniedBackend,
+            haptics: NoOpVoiceHaptics()
+        )
+
+        let capsuleView = VoiceCapsuleView(stateMachine: stateMachine)
+        let harness = HostedViewHarness(
+            rootView: capsuleView,
+            size: CGSize(width: 390, height: 200)
+        )
+        defer { harness.tearDown() }
+
+        await stateMachine.startListening()
+
+        XCTAssertEqual(stateMachine.state, .error(.microphonePermissionDenied))
+        let errorHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > 30 })
+        XCTAssertGreaterThan(errorHeight, 30)
+
+        let descriptors = capsuleView.accessibilityDescriptors
+        let errorDescriptor = try XCTUnwrap(descriptors.first { $0.identifier == "voice.capsule.errorMessage" })
+        XCTAssertTrue(errorDescriptor.label.contains("Microphone access is denied"))
+        let dismissDescriptor = try XCTUnwrap(descriptors.first { $0.identifier == "voice.capsule.dismissError" })
+        XCTAssertEqual(dismissDescriptor.label, "Dismiss voice error")
+        XCTAssertNil(descriptors.first { $0.identifier == "voice.capsule.cancel" })
+
+        let errorImage = try XCTUnwrap(harness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(errorImage, match: Self.isCoralAccent))
+
+        capsuleView.performDismissError()
+        XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
+        XCTAssertTrue(capsuleView.accessibilityDescriptors.isEmpty)
+    }
+
+    // MARK: - VoicePushToTalkButton
+
+    func testVoicePushToTalkButtonHostedWithAutoEnterFalseVsTrue() async throws {
+        var committed: [VoiceCommitEvent] = []
+        let stateMachine = VoiceSessionStateMachine(
+            haptics: NoOpVoiceHaptics(),
+            autoEnterEnabled: false,
+            onCommit: { committed.append($0) }
+        )
+
+        let capsuleView = VoiceCapsuleView(stateMachine: stateMachine)
+        let pttButton = VoicePushToTalkButton(stateMachine: stateMachine)
+        let combinedView = VStack(spacing: 16) {
+            capsuleView
+            pttButton
+        }
+        let harness = HostedViewHarness(
+            rootView: combinedView,
+            size: CGSize(width: 390, height: 280)
+        )
+        defer { harness.tearDown() }
+
+        XCTAssertEqual(VoicePushToTalkButton.Accessibility.identifier, "voice.pushToTalk.button")
+        XCTAssertEqual(VoicePushToTalkButton.Accessibility.label, "Hold to speak")
+
+        let idleHeight = try XCTUnwrap(harness.waitUntilHeight { $0 >= 40 })
+        XCTAssertGreaterThanOrEqual(idleHeight, 40)
+
+        let idleButtonImage = try XCTUnwrap(renderCGImage(of: pttButton, width: 60))
+        XCTAssertFalse(imageContainsAccent(idleButtonImage, match: Self.isCoralAccent))
+
+        // Case 1: autoEnterEnabled == false -> release keeps capsule in .finalizing for manual review.
+        await stateMachine.startListening(pushToTalk: true)
+        let listeningButtonImage = try XCTUnwrap(renderCGImage(of: pttButton, width: 60))
+        XCTAssertTrue(imageContainsAccent(listeningButtonImage, match: Self.isCoralAccent))
+
+        stateMachine.updatePartial("git diff")
+        let expandedHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > idleHeight + 50 })
+        XCTAssertGreaterThan(expandedHeight, idleHeight + 50)
+
+        XCTAssertNil(stateMachine.endPushToTalk())
+
+        XCTAssertEqual(stateMachine.state, .finalizing)
+        XCTAssertTrue(committed.isEmpty)
+        XCTAssertEqual(capsuleView.statusText, "Review")
+        XCTAssertEqual(capsuleView.transcriptPillText, "git diff")
+        XCTAssertGreaterThan(harness.fittingSize().height, idleHeight + 50)
+
+        // Manual ✓ commit from review state inserts without Enter and collapses capsule.
+        XCTAssertEqual(capsuleView.performInsertOnly(), VoiceCommitEvent(text: "git diff", sendEnter: false))
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= idleHeight + 1 })
+        XCTAssertEqual(committed, [VoiceCommitEvent(text: "git diff", sendEnter: false)])
+
+        // Case 2: autoEnterEnabled == true -> release auto-commits with Enter (\r) and dismisses capsule.
+        stateMachine.autoEnterEnabled = true
+        await stateMachine.startListening(pushToTalk: true)
+        XCTAssertEqual(capsuleView.autoEnterHintText, "Release to send with Enter")
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > idleHeight + 50 })
+
+        stateMachine.updatePartial("pytest -q")
+        XCTAssertEqual(capsuleView.transcriptPillText, "pytest -q")
+
+        let autoCommit = stateMachine.endPushToTalk()
+
+        XCTAssertEqual(autoCommit, VoiceCommitEvent(text: "pytest -q", sendEnter: true))
+        XCTAssertEqual(committed.last?.terminalPayload, "pytest -q\r")
+        XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= idleHeight + 1 })
+    }
+
+    // MARK: - MediaIntakeSheet
+
+    func testMediaIntakeSheetVisibilityAndClipboardRouting() async throws {
+        let transport = ImmediateMockTransport()
+        var injectedPaths: [String] = []
+        let coordinator = MediaUploadCoordinator(
+            transport: transport,
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            onInjectTerminalPath: { injectedPaths.append($0) }
+        )
+
+        // 1. Clipboard empty & camera unavailable -> only Photo Library row visible.
+        let emptyClipboard = StubClipboardProvider(hasImage: false, data: nil)
+        let minimalSheet = MediaIntakeSheet(
+            coordinator: coordinator,
+            clipboardProvider: emptyClipboard,
+            isCameraAvailable: false
+        )
+        let minimalHarness = HostedViewHarness(
+            rootView: minimalSheet,
+            size: CGSize(width: 390, height: 420)
+        )
+        let minimalHeight = try XCTUnwrap(minimalHarness.waitUntilHeight { $0 > 100 })
+        XCTAssertEqual(minimalSheet.visibleRowIdentifiers, ["media.intake.photoLibrary"])
+
+        var dismissedOnEmptyClipboard = false
+        minimalSheet.performClipboardPaste(onDismiss: { dismissedOnEmptyClipboard = true })
+        XCTAssertTrue(dismissedOnEmptyClipboard)
+        XCTAssertEqual(coordinator.state, .failed(message: "Clipboard no longer contains readable image data."))
+        coordinator.dismiss()
+        minimalHarness.tearDown()
+
+        // 2. Clipboard has image & camera available -> all three rows visible and clipboard upload routes end-to-end.
+        let samplePNG = try makeTinyPNGData()
+        let populatedClipboard = StubClipboardProvider(hasImage: true, data: samplePNG)
+        let fullSheet = MediaIntakeSheet(
+            coordinator: coordinator,
+            clipboardProvider: populatedClipboard,
+            isCameraAvailable: true
+        )
+        let fullHarness = HostedViewHarness(
+            rootView: fullSheet,
+            size: CGSize(width: 390, height: 480)
+        )
+        defer { fullHarness.tearDown() }
+
+        let fullHeight = try XCTUnwrap(fullHarness.waitUntilHeight { $0 > minimalHeight + 80 })
+        XCTAssertGreaterThan(fullHeight, minimalHeight + 80)
+        XCTAssertEqual(
+            fullSheet.visibleRowIdentifiers,
+            ["media.intake.clipboard", "media.intake.photoLibrary", "media.intake.camera"]
+        )
+
+        let fullSheetImage = try XCTUnwrap(fullHarness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(fullSheetImage, match: Self.isMintAccent))
+
+        // Trigger clipboard paste action -> converts JPEG, uploads via SFTP transport, injects terminal path.
+        var dismissedOnClipboardPaste = false
+        fullSheet.performClipboardPaste(onDismiss: { dismissedOnClipboardPaste = true })
+        XCTAssertTrue(dismissedOnClipboardPaste)
+        await waitUntil {
+            if case .succeeded = coordinator.state { return true }
+            return false
+        }
+
+        XCTAssertEqual(populatedClipboard.readCallCount, 1)
+        let uploadedCount = await transport.uploadedFilenames.count
+        XCTAssertEqual(uploadedCount, 1)
+        XCTAssertEqual(injectedPaths.count, 1)
+        XCTAssertTrue(injectedPaths[0].hasPrefix("/home/cisco/.term-uploads/img-"))
+        XCTAssertTrue(injectedPaths[0].hasSuffix(".jpg "))
+
+        // Selecting camera on a device without hardware camera (e.g. iOS Simulator) surfaces explicit failure without crashing.
+        coordinator.dismiss()
+        var presentedCamera = false
+        var dismissedCamera = false
+        fullSheet.performCameraSelection(
+            isHardwareCameraAvailable: false,
+            onPresentCamera: { presentedCamera = true },
+            onDismiss: { dismissedCamera = true }
+        )
+        XCTAssertFalse(presentedCamera)
+        XCTAssertTrue(dismissedCamera)
+        XCTAssertEqual(coordinator.state, .failed(message: "Camera is not available on this device."))
+    }
+
+    // MARK: - UploadProgressBanner
+
+    func testUploadProgressBannerRendersProgressAndNonSilentCoralErrorWithDismiss() async throws {
+        let gate = BannerUploadGate()
+        let progressTransport = ClosureMediaUploadTransport { _, remoteDir, filename, onProgress in
+            onProgress(0.65)
+            await gate.wait()
+            onProgress(1.0)
+            return "\(remoteDir)/\(filename)"
+        }
+        let coordinator = MediaUploadCoordinator(
+            transport: progressTransport,
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads")
+        )
+
+        let banner = UploadProgressBanner(coordinator: coordinator)
+        let harness = HostedViewHarness(
+            rootView: banner,
+            size: CGSize(width: 390, height: 140)
+        )
+        defer { harness.tearDown() }
+
+        // Idle state collapses cleanly with no active accessibility summary.
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
+        XCTAssertNil(banner.activeAccessibilityIdentifier)
+        XCTAssertNil(banner.accessibilitySummary)
+
+        // Uploading state exposes live filename + percentage and renders mint-green accent pixels.
+        let samplePNG = try makeTinyPNGData()
+        let fixedDate = Date(timeIntervalSince1970: 1_798_000_000)
+        let uploadTask = Task {
+            await coordinator.uploadImageData(samplePNG, date: fixedDate, randomHex: { "a4f1" })
+        }
+
+        await waitUntil {
+            if case let .uploading(progress, _) = coordinator.state, progress >= 0.65 {
+                return true
+            }
+            return false
+        }
+
+        let uploadingHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > 35 })
+        XCTAssertGreaterThan(uploadingHeight, 35)
+        XCTAssertEqual(banner.activeAccessibilityIdentifier, "media.upload.uploading")
+        let uploadingSummary = try XCTUnwrap(banner.accessibilitySummary)
+        XCTAssertTrue(uploadingSummary.contains("a4f1.jpg"))
+        XCTAssertTrue(uploadingSummary.contains("65 percent"))
+
+        let uploadingImage = try XCTUnwrap(harness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(uploadingImage, match: Self.isMintAccent))
+
+        await gate.release()
+        await uploadTask.value
+        XCTAssertEqual(banner.activeAccessibilityIdentifier, "media.upload.succeeded")
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > 30 })
+
+        // Explicit non-silent SFTP failure renders coral-red error banner with full reason & dismiss action.
+        let failingCoordinator = MediaUploadCoordinator(
+            transport: FailingMockTransport(message: "SFTP subsystem refused on port 22")
+        )
+        let errorBanner = UploadProgressBanner(coordinator: failingCoordinator)
+        let errorHarness = HostedViewHarness(
+            rootView: errorBanner,
+            size: CGSize(width: 390, height: 160)
+        )
+        defer { errorHarness.tearDown() }
+
+        await failingCoordinator.uploadImageData(samplePNG)
+
+        let errorHeight = try XCTUnwrap(errorHarness.waitUntilHeight { $0 > 30 })
+        XCTAssertGreaterThan(errorHeight, 30)
+        XCTAssertEqual(errorBanner.activeAccessibilityIdentifier, "media.upload.failed")
+        XCTAssertEqual(errorBanner.accessibilitySummary, "SFTP upload failed: SFTP subsystem refused on port 22")
+        XCTAssertEqual(UploadProgressBanner.AccessibilityID.dismiss, "media.upload.dismiss")
+        XCTAssertEqual(UploadProgressBanner.dismissAccessibilityLabel, "Dismiss upload banner")
+
+        let errorImage = try XCTUnwrap(errorHarness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(errorImage, match: Self.isCoralAccent))
+
+        errorBanner.performDismiss()
+        XCTAssertEqual(failingCoordinator.state, .idle)
+        XCTAssertNil(errorBanner.activeAccessibilityIdentifier)
+        XCTAssertNotNil(errorHarness.waitUntilHeight { $0 <= 1 })
+    }
+
+    // MARK: - Helpers
+
+    private static func isMintAccent(r: Int, g: Int, b: Int) -> Bool {
+        g > r + 40 && g > b + 20
+    }
+
+    private static func isCoralAccent(r: Int, g: Int, b: Int) -> Bool {
+        r > g + 40 && r > b + 40
+    }
+
+    private func renderCGImage<V: View>(of view: V, width: CGFloat) -> CGImage? {
+        let renderer = ImageRenderer(
+            content: NonAnimatedHost(content: view)
+                .frame(width: width)
+                .background(VoiceMediaTheme.obsidianBackground)
+        )
+        renderer.scale = 2.0
+        return renderer.cgImage
+    }
+
+    private func makeTinyPNGData() throws -> Data {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let context = try XCTUnwrap(
+            CGContext(
+                data: nil,
+                width: 64,
+                height: 64,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        )
+        context.setFillColor(red: 0.43, green: 0.95, blue: 0.65, alpha: 1.0)
+        context.fill(CGRect(x: 0, y: 0, width: 64, height: 64))
+        let cgImage = try XCTUnwrap(context.makeImage())
+        let data = NSMutableData()
+        let destination = try XCTUnwrap(
+            CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)
+        )
+        CGImageDestinationAddImage(destination, cgImage, nil)
+        XCTAssertTrue(CGImageDestinationFinalize(destination))
+        return data as Data
+    }
+
+    private func imageContainsAccent(
+        _ cgImage: CGImage,
+        match: (Int, Int, Int) -> Bool
+    ) -> Bool {
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else {
+            return false
+        }
+        let bytesPerRow = width * 4
+        var pixels = [UInt8](repeating: 0, count: height * bytesPerRow)
+        guard let context = CGContext(
+            data: &pixels,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: bytesPerRow,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else {
+            return false
+        }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        for offset in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[offset])
+            let g = Int(pixels[offset + 1])
+            let b = Int(pixels[offset + 2])
+            if match(r, g, b) {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func waitUntil(
+        maxAttempts: Int = 200,
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        condition: () async -> Bool
+    ) async {
+        for _ in 0..<maxAttempts {
+            if await condition() {
+                return
+            }
+            try? await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTFail("Timed out waiting for condition", file: file, line: line)
+    }
+}
+
+private final class DummyNoOpAudioSession: SpeechAudioSessionProtocol, Sendable {
+    func configureAndActivate() throws {}
+    func deactivate() throws {}
+}
+
+private final class DummyNoOpAudioEngine: SpeechAudioEngineProtocol, Sendable {
+    var isRunning: Bool { false }
+    var inputFormat: AVAudioFormat? { nil }
+    func installInputTap(bufferSize: AVAudioFrameCount, format: AVAudioFormat, block: @escaping (AVAudioPCMBuffer) -> Void) {}
+    func removeInputTap() {}
+    func prepare() {}
+    func start() throws {}
+    func stop() {}
+}
+
+private actor BannerUploadGate {
+    private var released = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func wait() async {
+        if released { return }
+        await withCheckedContinuation { waiters.append($0) }
+    }
+
+    func release() {
+        released = true
+        let pending = waiters
+        waiters.removeAll()
+        for waiter in pending {
+            waiter.resume()
+        }
+    }
+}

@@ -40,15 +40,48 @@ cd Packages/PocketshellUI
 xcodebuild test -scheme PocketshellUI -destination "platform=iOS Simulator,name=<iPhone Simulator>"
 ```
 
+## `Packages/PocketshellVoiceMedia`
+
+Swift 6 package targeting **iOS 17+** (`PocketshellVoiceMedia` library) providing two self-contained terminal input subsystems:
+
+- **On-Device Voice Control**:
+  - `AppleSpeechVoiceEngine`: offline on-device speech recognition via `SFSpeechRecognizer` (`requiresOnDeviceRecognition = true`) and `AVAudioEngine`, with guaranteed `AVAudioSession` and tap teardown on stop, cancel, completion, and error.
+  - `VoiceSessionStateMachine`, `VoiceCapsuleView`, and `VoicePushToTalkButton`: SSHHIP-style floating dark-glass bottom capsule (`✕` cancel, coral `#F87171` live waveform + `• Speak now` status, `✓` insert without Enter, mint `#6EF2A6` `↵` insert + Enter `\r`), live partial transcript preview pill, dismissible error banner, and hold-to-dictate push-to-talk with optional `autoEnterEnabled` and haptic feedback.
+- **1-Tap SFTP Image Upload Intake**:
+  - `MediaIntakeSheet`: Photo Library (`PhotosPicker`), Camera (`UIImagePickerController`), and automatic Clipboard paste when an image is present.
+  - `EXIFPreservingJPEGConverter` & `ImageFilenameGenerator`: converts HEIC/PNG/JPEG to upright JPEG (default quality `0.85`, max longest edge `2048px`) while preserving EXIF and camera/device TIFF metadata, stripping GPS and source IPTC metadata, and generating UTC collision-free filenames (`img-YYYYMMDD-HHMMSS-<4hex>.jpg`).
+  - `MediaUploadCoordinator`, `MediaUploadTransport` (`ClosureMediaUploadTransport`), `UploadProgressBanner`, and `RemotePathFormatter`: uploads via an injectable SFTP callback with live progress and explicit coral error surfacing, then formats the remote path with optional SFTP-to-PTY prefix rewriting (`PathRewriteConfig`, e.g. Windows OpenSSH `C:/Users/...` -> WSL2 `/mnt/c/Users/...`), POSIX shell escaping (preserving leading `~/` expansion and ANSI-C `$'...'` quoting control characters), and trailing space for terminal PTY injection.
+
+### Host App `Info.plist` Keys
+
+Host iOS apps integrating `PocketshellVoiceMedia` must declare:
+
+- `NSMicrophoneUsageDescription` (voice dictation audio capture)
+- `NSSpeechRecognitionUsageDescription` (on-device Apple Speech recognition)
+- `NSCameraUsageDescription` (camera photo capture in `MediaIntakeSheet`)
+
+### Building & Testing
+
+`PocketshellVoiceMedia` targets iOS 17+ frameworks and must be built/tested on macOS with Xcode 16+ and an iOS 17+ Simulator (also automated on push, PR, and manual `workflow_dispatch` in `.github/workflows/voice-media-ci.yml`):
+
+```bash
+cd Packages/PocketshellVoiceMedia
+xcodebuild test \
+  -scheme PocketshellVoiceMedia \
+  -destination "platform=iOS Simulator,id=<SIM_ID>"
+```
+
 ## Repository Layout
 
 - `Packages/PocketshellCore/` — Core Swift 6 package (`Models`, `Protocols`, `SSH`, `Terminal`) and `PocketshellCoreTests`.
 - `Packages/PocketshellUI/` — Swift 6 UI package (`Theme`, `Screens`, `Controls`, `Models`) and `PocketshellUITests`.
+- `Packages/PocketshellVoiceMedia/` — Swift 6 voice & media package (`Design`, `Voice`, `Media`) and `PocketshellVoiceMediaTests`.
 - `App/` — SwiftUI app shell (`PocketshellApp.swift`, `AppShellView.swift`) and `Info.plist`.
 - `project.yml` — XcodeGen project definition generating `Pocketshell.xcodeproj`.
 - `scripts/build-unsigned-ipa.sh` — Builds unsigned `Release-iphoneos` `Pocketshell.app` and zips `Payload/Pocketshell.app` into `build/Pocketshell.ipa`.
 - `.github/workflows/ios-ci.yml` — GitHub Actions `macos-15` CI workflow (unit tests, simulator build, and unsigned `.ipa` artifact).
 - `.github/workflows/ui-package-ci.yml` — GitHub Actions `macos-15` CI workflow running `PocketshellUI` tests on iOS Simulator.
+- `.github/workflows/voice-media-ci.yml` — GitHub Actions `macos-15` CI workflow running `PocketshellVoiceMedia` tests on iOS Simulator.
 
 ## Build, Test & Package (macOS)
 

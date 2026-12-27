@@ -1,0 +1,562 @@
+import SwiftUI
+
+/// SSHHIP-style floating dark-glass bottom Voice Capsule keeping terminal output visible behind it.
+///
+/// Layout:
+/// - Floating slim transcript preview pill (or error banner) above the capsule.
+/// - Capsule: `✕` Cancel (left) · coral-red live waveform + `• Speak now` (center) · `✓` Insert-only (center-right) · mint `↵` Insert+Enter (right).
+public struct VoiceCapsuleView: View {
+    internal struct AccessibilityElementDescriptor: Equatable, Sendable {
+        let identifier: String
+        let label: String
+        let value: String?
+        let isEnabled: Bool
+    }
+
+    internal enum AccessibilityID {
+        static let transcriptPill = "voice.capsule.transcriptPill"
+        static let errorMessage = "voice.capsule.errorMessage"
+        static let dismissError = "voice.capsule.dismissError"
+        static let cancel = "voice.capsule.cancel"
+        static let insertOnly = "voice.capsule.insertOnly"
+        static let insertAndEnter = "voice.capsule.insertAndEnter"
+    }
+
+    internal enum AccessibilityLabel {
+        static let transcriptPill = "Live voice transcript"
+        static let dismissError = "Dismiss voice error"
+        static let cancel = "Cancel voice input"
+        static let insertOnly = "Insert transcript without Enter"
+        static let insertAndEnter = "Insert transcript and press Enter"
+    }
+
+    @Bindable private var stateMachine: VoiceSessionStateMachine
+
+    public init(stateMachine: VoiceSessionStateMachine) {
+        self.stateMachine = stateMachine
+    }
+
+    internal var transcriptPillText: String? {
+        guard stateMachine.state.isActive, !stateMachine.trimmedTranscript.isEmpty else {
+            return nil
+        }
+        return stateMachine.trimmedTranscript
+    }
+
+    internal var autoEnterHintText: String? {
+        guard stateMachine.state.isActive,
+              stateMachine.trimmedTranscript.isEmpty,
+              stateMachine.autoEnterEnabled else {
+            return nil
+        }
+        return stateMachine.isPushToTalkActive ? "Release to send with Enter" : "Auto-Enter enabled"
+    }
+
+    internal var accessibilityDescriptors: [AccessibilityElementDescriptor] {
+        var descriptors: [AccessibilityElementDescriptor] = []
+        if let voiceError = stateMachine.state.error {
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.errorMessage,
+                    label: voiceError.localizedDescription,
+                    value: nil,
+                    isEnabled: true
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.dismissError,
+                    label: AccessibilityLabel.dismissError,
+                    value: nil,
+                    isEnabled: true
+                )
+            )
+        } else if let text = transcriptPillText {
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.transcriptPill,
+                    label: AccessibilityLabel.transcriptPill,
+                    value: text,
+                    isEnabled: true
+                )
+            )
+        }
+
+        if stateMachine.state.isActive {
+            let canCommit = stateMachine.hasCommittableTranscript
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.cancel,
+                    label: AccessibilityLabel.cancel,
+                    value: nil,
+                    isEnabled: true
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.insertOnly,
+                    label: AccessibilityLabel.insertOnly,
+                    value: nil,
+                    isEnabled: canCommit
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.insertAndEnter,
+                    label: AccessibilityLabel.insertAndEnter,
+                    value: nil,
+                    isEnabled: canCommit
+                )
+            )
+        }
+        return descriptors
+    }
+
+    internal func performCancel() {
+        stateMachine.cancel()
+    }
+
+    @discardableResult
+    internal func performInsertOnly() -> VoiceCommitEvent? {
+        stateMachine.commitInsertOnly()
+    }
+
+    @discardableResult
+    internal func performInsertAndEnter() -> VoiceCommitEvent? {
+        stateMachine.commitInsertAndEnter()
+    }
+
+    internal func performDismissError() {
+        stateMachine.dismissError()
+    }
+
+    public var body: some View {
+        VStack(spacing: 10) {
+            topFloatingBanner
+
+            if stateMachine.state.isActive {
+                capsuleBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .padding(.horizontal, 16)
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: stateMachine.state)
+        .animation(.easeOut(duration: 0.14), value: stateMachine.transcript)
+    }
+
+    @ViewBuilder
+    private var topFloatingBanner: some View {
+        if let voiceError = stateMachine.state.error {
+            errorPill(voiceError)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let text = transcriptPillText {
+            transcriptPreviewPill(text: text)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let hintText = autoEnterHintText {
+            autoEnterHintPill(text: hintText)
+                .transition(.opacity)
+        }
+    }
+
+    private func transcriptPreviewPill(text: String) -> some View {
+        HStack(alignment: .center, spacing: 8) {
+            Text(text)
+                .font(.system(size: 13, weight: .medium, design: .monospaced))
+                .foregroundStyle(VoiceMediaTheme.primaryText)
+                .lineLimit(3)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            if stateMachine.autoEnterEnabled {
+                autoEnterTag
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(VoiceMediaTheme.elevatedSurface.opacity(0.84))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(VoiceMediaTheme.hairlineBorder, lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 12, x: 0, y: 6)
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(AccessibilityLabel.transcriptPill)
+        .accessibilityValue(text)
+        .accessibilityIdentifier(AccessibilityID.transcriptPill)
+    }
+
+    private func autoEnterHintPill(text: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "return")
+                .font(.system(size: 10, weight: .bold))
+            Text(text)
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .foregroundStyle(VoiceMediaTheme.mintAccent)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 5)
+        .background(
+            Capsule()
+                .fill(VoiceMediaTheme.elevatedSurface.opacity(0.9))
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(VoiceMediaTheme.mintAccent.opacity(0.35), lineWidth: 1)
+        )
+    }
+
+    private var autoEnterTag: some View {
+        Text("AUTO ↵")
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundStyle(VoiceMediaTheme.mintAccent)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(
+                Capsule()
+                    .fill(VoiceMediaTheme.mintAccent.opacity(0.14))
+            )
+            .overlay(
+                Capsule()
+                    .strokeBorder(VoiceMediaTheme.mintAccent.opacity(0.35), lineWidth: 0.75)
+            )
+    }
+
+    private func errorPill(_ voiceError: VoiceError) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            Image(systemName: "mic.slash.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(VoiceMediaTheme.coralAccent)
+
+            Text(voiceError.localizedDescription)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(VoiceMediaTheme.primaryText)
+                .lineLimit(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityIdentifier(AccessibilityID.errorMessage)
+
+            Button {
+                performDismissError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundStyle(VoiceMediaTheme.secondaryText)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(VoiceMediaTheme.controlFill))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(AccessibilityLabel.dismissError)
+            .accessibilityIdentifier(AccessibilityID.dismissError)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .fill(VoiceMediaTheme.elevatedSurface.opacity(0.92))
+                )
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(VoiceMediaTheme.coralAccent.opacity(0.55), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.4), radius: 14, x: 0, y: 6)
+    }
+
+    private var capsuleBar: some View {
+        HStack(spacing: 12) {
+            cancelButton
+
+            Spacer(minLength: 4)
+
+            VStack(spacing: 6) {
+                VoiceWaveformView(
+                    levels: stateMachine.audioLevels,
+                    isActive: stateMachine.state == .listening
+                )
+                statusLabel
+            }
+            .frame(minWidth: 94)
+
+            Spacer(minLength: 4)
+
+            insertOnlyButton
+            insertAndEnterButton
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 9)
+        .background(
+            Capsule()
+                .fill(.ultraThinMaterial)
+                .overlay(
+                    Capsule()
+                        .fill(VoiceMediaTheme.elevatedSurface.opacity(0.88))
+                )
+        )
+        .overlay(
+            Capsule()
+                .strokeBorder(
+                    stateMachine.state == .listening
+                        ? VoiceMediaTheme.coralAccent.opacity(0.45)
+                        : VoiceMediaTheme.hairlineBorder,
+                    lineWidth: 1
+                )
+        )
+        .shadow(color: .black.opacity(0.48), radius: 18, x: 0, y: 8)
+    }
+
+    private var cancelButton: some View {
+        Button {
+            performCancel()
+        } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(VoiceMediaTheme.coralAccent)
+                .frame(width: 50, height: 50)
+                .background(
+                    Circle()
+                        .fill(VoiceMediaTheme.controlFill.opacity(0.92))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(VoiceMediaTheme.hairlineBorder, lineWidth: 1)
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(AccessibilityLabel.cancel)
+        .accessibilityIdentifier(AccessibilityID.cancel)
+    }
+
+    private var insertOnlyButton: some View {
+        let canCommit = stateMachine.hasCommittableTranscript
+        return Button {
+            _ = performInsertOnly()
+        } label: {
+            Image(systemName: "checkmark")
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(
+                    canCommit
+                        ? VoiceMediaTheme.mintAccent
+                        : VoiceMediaTheme.mintAccent.opacity(0.35)
+                )
+                .frame(width: 50, height: 50)
+                .background(
+                    Circle()
+                        .fill(VoiceMediaTheme.controlFill.opacity(0.92))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            canCommit
+                                ? VoiceMediaTheme.mintAccent.opacity(0.45)
+                                : VoiceMediaTheme.hairlineBorder,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canCommit)
+        .accessibilityLabel(AccessibilityLabel.insertOnly)
+        .accessibilityIdentifier(AccessibilityID.insertOnly)
+    }
+
+    private var insertAndEnterButton: some View {
+        let canCommit = stateMachine.hasCommittableTranscript
+        return Button {
+            _ = performInsertAndEnter()
+        } label: {
+            Image(systemName: "return")
+                .font(.system(size: 18, weight: .bold))
+                .foregroundStyle(VoiceMediaTheme.obsidianBackground)
+                .frame(width: 50, height: 50)
+                .background(
+                    Circle()
+                        .fill(
+                            canCommit
+                                ? VoiceMediaTheme.mintAccent
+                                : VoiceMediaTheme.mintAccent.opacity(0.38)
+                        )
+                )
+                .shadow(
+                    color: canCommit ? VoiceMediaTheme.mintAccent.opacity(0.38) : .clear,
+                    radius: 10,
+                    x: 0,
+                    y: 2
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!canCommit)
+        .accessibilityLabel(AccessibilityLabel.insertAndEnter)
+        .accessibilityIdentifier(AccessibilityID.insertAndEnter)
+    }
+
+    private var statusLabel: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(statusDotColor)
+                .frame(width: 6, height: 6)
+
+            Text(statusText)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(VoiceMediaTheme.primaryText.opacity(0.92))
+                .lineLimit(1)
+        }
+    }
+
+    private var statusDotColor: Color {
+        switch stateMachine.state {
+        case .listening:
+            return VoiceMediaTheme.coralAccent
+        case .finalizing:
+            return VoiceMediaTheme.mintAccent
+        case .requestingPermission, .idle, .error:
+            return VoiceMediaTheme.secondaryText
+        }
+    }
+
+    internal var statusText: String {
+        switch stateMachine.state {
+        case .requestingPermission:
+            return "Starting…"
+        case .listening:
+            return "Speak now"
+        case .finalizing:
+            return "Review"
+        case .idle, .error:
+            return ""
+        }
+    }
+}
+
+/// Coral-red animated waveform bar visualizer modeled on SSHHIP's floating voice capsule.
+public struct VoiceWaveformView: View {
+    public let levels: [CGFloat]
+    public let isActive: Bool
+
+    public init(levels: [CGFloat], isActive: Bool) {
+        self.levels = levels
+        self.isActive = isActive
+    }
+
+    public var body: some View {
+        let barCount = 7
+        let samples = normalizedSamples(count: barCount)
+
+        HStack(alignment: .center, spacing: 3.5) {
+            ForEach(0..<barCount, id: \.self) { index in
+                Capsule()
+                    .fill(VoiceMediaTheme.coralAccent)
+                    .frame(width: 3.5, height: barHeight(for: samples[index], index: index, total: barCount))
+            }
+        }
+        .frame(height: 22)
+        .animation(.easeOut(duration: 0.08), value: samples)
+        .accessibilityHidden(true)
+    }
+
+    private func normalizedSamples(count: Int) -> [CGFloat] {
+        guard !levels.isEmpty else {
+            return Array(repeating: 0, count: count)
+        }
+        if levels.count >= count {
+            return Array(levels.suffix(count))
+        }
+        let padding = Array(repeating: CGFloat(0), count: count - levels.count)
+        return padding + levels
+    }
+
+    private func barHeight(for level: CGFloat, index: Int, total: Int) -> CGFloat {
+        let minHeight: CGFloat = 5
+        let maxHeight: CGFloat = 22
+        guard isActive else {
+            return minHeight
+        }
+
+        let center = CGFloat(total - 1) / 2.0
+        let distance = abs(CGFloat(index) - center) / max(center, 1)
+        let shapeWeight = max(0.35, 1.0 - distance * 0.55)
+        let clamped = min(max(level, 0.08), 1.0)
+        return minHeight + (maxHeight - minHeight) * clamped * shapeWeight
+    }
+}
+
+/// Hands-free push-to-talk microphone control supporting hold-to-dictate with optional Auto-Enter.
+public struct VoicePushToTalkButton: View {
+    internal enum Accessibility {
+        static let identifier = "voice.pushToTalk.button"
+        static let label = "Hold to speak"
+    }
+
+    @Bindable private var stateMachine: VoiceSessionStateMachine
+    @GestureState private var isPressing = false
+    @State private var startTask: Task<Void, Never>?
+
+    public init(stateMachine: VoiceSessionStateMachine) {
+        self.stateMachine = stateMachine
+    }
+
+    public var body: some View {
+        Image(systemName: stateMachine.state.isListening ? "mic.fill" : "mic")
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(
+                stateMachine.state.isListening
+                    ? VoiceMediaTheme.coralAccent
+                    : VoiceMediaTheme.primaryText
+            )
+            .frame(width: 40, height: 40)
+            .background(
+                Circle()
+                    .fill(
+                        stateMachine.state.isListening
+                            ? VoiceMediaTheme.coralAccent.opacity(0.18)
+                            : VoiceMediaTheme.controlFill
+                    )
+            )
+            .overlay(
+                Circle()
+                    .strokeBorder(
+                        stateMachine.state.isListening
+                            ? VoiceMediaTheme.coralAccent.opacity(0.6)
+                            : VoiceMediaTheme.hairlineBorder,
+                        lineWidth: 1
+                    )
+            )
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .updating($isPressing) { _, state, _ in
+                        state = true
+                    }
+            )
+            .onChange(of: isPressing) { _, pressing in
+                if pressing {
+                    startTask?.cancel()
+                    startTask = Task {
+                        await stateMachine.startListening(pushToTalk: true)
+                    }
+                } else {
+                    startTask?.cancel()
+                    startTask = nil
+                    if stateMachine.isPushToTalkActive {
+                        _ = stateMachine.endPushToTalk()
+                    }
+                }
+            }
+            .onDisappear {
+                startTask?.cancel()
+                startTask = nil
+                if stateMachine.isPushToTalkActive {
+                    _ = stateMachine.endPushToTalk()
+                }
+            }
+            .accessibilityLabel(Accessibility.label)
+            .accessibilityIdentifier(Accessibility.identifier)
+    }
+}
