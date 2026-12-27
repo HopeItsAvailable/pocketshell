@@ -39,6 +39,69 @@ private final class HostedViewHarness<Content: View> {
         controller.view.layoutIfNeeded()
     }
 
+    func settleAnimations(duration: TimeInterval = 0.65, step: TimeInterval = 0.05) {
+        let deadline = Date().addingTimeInterval(duration)
+        repeat {
+            let nextTick = min(deadline, Date().addingTimeInterval(step))
+            pumpLayout(duration: max(0.01, nextTick.timeIntervalSinceNow))
+        } while Date() < deadline
+    }
+
+    func waitUntilNode(
+        identifier: String,
+        timeout: TimeInterval = 1.5,
+        matching predicate: (AccessibilityNodeSnapshot) -> Bool = { _ in true }
+    ) -> AccessibilityNodeSnapshot? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            if let match = accessibilityNodes().first(where: { $0.identifier == identifier && predicate($0) }) {
+                return match
+            }
+            if Date() >= deadline {
+                return nil
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+    }
+
+    func waitUntilNode(
+        labelContaining substring: String,
+        timeout: TimeInterval = 1.5
+    ) -> AccessibilityNodeSnapshot? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            if let match = node(labelContaining: substring) {
+                return match
+            }
+            if Date() >= deadline {
+                return nil
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+    }
+
+    func waitUntilNoNode(
+        identifier: String,
+        timeout: TimeInterval = 1.5
+    ) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while true {
+            controller.view.setNeedsLayout()
+            controller.view.layoutIfNeeded()
+            if node(identifier: identifier) == nil {
+                return true
+            }
+            if Date() >= deadline {
+                return false
+            }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
+        }
+    }
+
     func fittingSize(width: CGFloat = 390) -> CGSize {
         controller.sizeThatFits(
             in: CGSize(width: width, height: UIView.layoutFittingExpandedSize.height)
@@ -207,12 +270,11 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         // Start listening without transcript: commit buttons must be disabled, cancel enabled.
         await stateMachine.startListening()
         stateMachine.updateAudioLevel(0.65)
-        harness.pumpLayout()
 
+        XCTAssertNotNil(harness.waitUntilNode(identifier: "voice.capsule.cancel"))
         XCTAssertGreaterThan(harness.fittingSize().height, 50)
-        XCTAssertNotNil(harness.node(identifier: "voice.capsule.cancel"))
-        let disabledInsertOnly = try XCTUnwrap(harness.node(identifier: "voice.capsule.insertOnly"))
-        let disabledInsertEnter = try XCTUnwrap(harness.node(identifier: "voice.capsule.insertAndEnter"))
+        let disabledInsertOnly = try XCTUnwrap(harness.waitUntilNode(identifier: "voice.capsule.insertOnly"))
+        let disabledInsertEnter = try XCTUnwrap(harness.waitUntilNode(identifier: "voice.capsule.insertAndEnter"))
         XCTAssertEqual(disabledInsertOnly.label, "Insert transcript without Enter")
         XCTAssertEqual(disabledInsertEnter.label, "Insert transcript and press Enter")
         XCTAssertTrue(disabledInsertOnly.traits.contains(.notEnabled))
@@ -221,18 +283,21 @@ final class VoiceMediaViewHostingTests: XCTestCase {
 
         // Populate partial transcript -> floating preview pill appears and commit buttons enable.
         stateMachine.updatePartial("git status")
-        harness.pumpLayout()
 
-        let transcriptPill = try XCTUnwrap(harness.node(identifier: "voice.capsule.transcriptPill"))
+        let transcriptPill = try XCTUnwrap(
+            harness.waitUntilNode(identifier: "voice.capsule.transcriptPill") { $0.value == "git status" }
+        )
         XCTAssertEqual(transcriptPill.label, "Live voice transcript")
         XCTAssertEqual(transcriptPill.value, "git status")
 
-        let enabledInsertOnly = try XCTUnwrap(harness.node(identifier: "voice.capsule.insertOnly"))
+        let enabledInsertOnly = try XCTUnwrap(
+            harness.waitUntilNode(identifier: "voice.capsule.insertOnly") { !$0.traits.contains(.notEnabled) }
+        )
         XCTAssertFalse(enabledInsertOnly.traits.contains(.notEnabled))
 
         // Activate ✓ insert-only button via accessibility action.
         XCTAssertTrue(enabledInsertOnly.element.accessibilityActivate())
-        harness.pumpLayout()
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "voice.capsule.cancel"))
 
         XCTAssertEqual(committed, [VoiceCommitEvent(text: "git status", sendEnter: false)])
         XCTAssertEqual(stateMachine.state, .idle)
@@ -240,12 +305,13 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         // Start again and activate mint ↵ insert+Enter button.
         await stateMachine.startListening()
         stateMachine.updatePartial("ls -la")
-        harness.pumpLayout()
 
-        let enabledInsertEnter = try XCTUnwrap(harness.node(identifier: "voice.capsule.insertAndEnter"))
+        let enabledInsertEnter = try XCTUnwrap(
+            harness.waitUntilNode(identifier: "voice.capsule.insertAndEnter") { !$0.traits.contains(.notEnabled) }
+        )
         XCTAssertFalse(enabledInsertEnter.traits.contains(.notEnabled))
         XCTAssertTrue(enabledInsertEnter.element.accessibilityActivate())
-        harness.pumpLayout()
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "voice.capsule.cancel"))
 
         XCTAssertEqual(committed.last, VoiceCommitEvent(text: "ls -la", sendEnter: true))
         XCTAssertEqual(committed.last?.terminalPayload, "ls -la\r")
@@ -255,12 +321,11 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         let countBeforeCancel = committed.count
         await stateMachine.startListening()
         stateMachine.updatePartial("rm -rf /tmp/oops")
-        harness.pumpLayout()
 
-        let cancelNode = try XCTUnwrap(harness.node(identifier: "voice.capsule.cancel"))
+        let cancelNode = try XCTUnwrap(harness.waitUntilNode(identifier: "voice.capsule.cancel"))
         XCTAssertEqual(cancelNode.label, "Cancel voice input")
         XCTAssertTrue(cancelNode.element.accessibilityActivate())
-        harness.pumpLayout()
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "voice.capsule.cancel"))
 
         XCTAssertEqual(committed.count, countBeforeCancel)
         XCTAssertEqual(stateMachine.state, .idle)
@@ -290,15 +355,14 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         defer { harness.tearDown() }
 
         await stateMachine.startListening()
-        harness.pumpLayout()
 
         XCTAssertEqual(stateMachine.state, .error(.microphonePermissionDenied))
-        let errorNode = try XCTUnwrap(harness.node(identifier: "voice.capsule.errorMessage"))
+        let errorNode = try XCTUnwrap(harness.waitUntilNode(identifier: "voice.capsule.errorMessage"))
         XCTAssertTrue((errorNode.label ?? "").contains("Microphone access is denied"))
 
-        let dismissNode = try XCTUnwrap(harness.node(identifier: "voice.capsule.dismissError"))
+        let dismissNode = try XCTUnwrap(harness.waitUntilNode(identifier: "voice.capsule.dismissError"))
         XCTAssertTrue(dismissNode.element.accessibilityActivate())
-        harness.pumpLayout()
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "voice.capsule.errorMessage"))
 
         XCTAssertEqual(stateMachine.state, .idle)
     }
@@ -323,44 +387,43 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         )
         defer { harness.tearDown() }
 
-        let pttNode = try XCTUnwrap(harness.node(identifier: "voice.pushToTalk.button"))
+        let pttNode = try XCTUnwrap(harness.waitUntilNode(identifier: "voice.pushToTalk.button"))
         XCTAssertEqual(pttNode.label, "Hold to speak")
 
         // Case 1: autoEnterEnabled == false -> release keeps capsule in .finalizing for manual review.
         await stateMachine.startListening(pushToTalk: true)
         stateMachine.updatePartial("git diff")
-        harness.pumpLayout()
+        XCTAssertNotNil(harness.waitUntilNode(identifier: "voice.capsule.transcriptPill") { $0.value == "git diff" })
 
         XCTAssertNil(stateMachine.endPushToTalk())
-        harness.pumpLayout()
 
         XCTAssertEqual(stateMachine.state, .finalizing)
         XCTAssertTrue(committed.isEmpty)
-        XCTAssertNotNil(harness.node(labelContaining: "Review"))
-        XCTAssertEqual(harness.node(identifier: "voice.capsule.transcriptPill")?.value, "git diff")
+        XCTAssertNotNil(harness.waitUntilNode(labelContaining: "Review"))
+        XCTAssertEqual(harness.waitUntilNode(identifier: "voice.capsule.transcriptPill")?.value, "git diff")
 
         // Manual ✓ commit from review state inserts without Enter.
-        let insertOnly = try XCTUnwrap(harness.node(identifier: "voice.capsule.insertOnly"))
+        let insertOnly = try XCTUnwrap(
+            harness.waitUntilNode(identifier: "voice.capsule.insertOnly") { !$0.traits.contains(.notEnabled) }
+        )
         XCTAssertTrue(insertOnly.element.accessibilityActivate())
-        harness.pumpLayout()
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "voice.capsule.cancel"))
         XCTAssertEqual(committed, [VoiceCommitEvent(text: "git diff", sendEnter: false)])
 
         // Case 2: autoEnterEnabled == true -> release auto-commits with Enter (\r) and dismisses capsule.
         stateMachine.autoEnterEnabled = true
         await stateMachine.startListening(pushToTalk: true)
-        harness.pumpLayout()
-        XCTAssertNotNil(harness.node(labelContaining: "Release to send with Enter"))
+        XCTAssertNotNil(harness.waitUntilNode(labelContaining: "Release to send with Enter"))
 
         stateMachine.updatePartial("pytest -q")
-        harness.pumpLayout()
+        XCTAssertNotNil(harness.waitUntilNode(identifier: "voice.capsule.transcriptPill") { $0.value == "pytest -q" })
 
         let autoCommit = stateMachine.endPushToTalk()
-        harness.pumpLayout()
 
         XCTAssertEqual(autoCommit, VoiceCommitEvent(text: "pytest -q", sendEnter: true))
         XCTAssertEqual(committed.last?.terminalPayload, "pytest -q\r")
         XCTAssertEqual(stateMachine.state, .idle)
-        XCTAssertNil(harness.node(identifier: "voice.capsule.cancel"))
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "voice.capsule.cancel"))
     }
 
     // MARK: - MediaIntakeSheet
@@ -384,8 +447,8 @@ final class VoiceMediaViewHostingTests: XCTestCase {
             ),
             size: CGSize(width: 390, height: 420)
         )
+        XCTAssertNotNil(minimalHarness.waitUntilNode(identifier: "media.intake.photoLibrary"))
         let minimalHeight = minimalHarness.fittingSize().height
-        XCTAssertNotNil(minimalHarness.node(identifier: "media.intake.photoLibrary"))
         XCTAssertNil(minimalHarness.node(identifier: "media.intake.clipboard"))
         XCTAssertNil(minimalHarness.node(identifier: "media.intake.camera"))
         minimalHarness.tearDown()
@@ -403,12 +466,12 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         )
         defer { fullHarness.tearDown() }
 
+        let clipboardNode = try XCTUnwrap(fullHarness.waitUntilNode(identifier: "media.intake.clipboard"))
+        XCTAssertNotNil(fullHarness.waitUntilNode(identifier: "media.intake.photoLibrary"))
+        let initialCameraNode = try XCTUnwrap(fullHarness.waitUntilNode(identifier: "media.intake.camera"))
         XCTAssertGreaterThan(fullHarness.fittingSize().height, minimalHeight)
-        let clipboardNode = try XCTUnwrap(fullHarness.node(identifier: "media.intake.clipboard"))
-        XCTAssertNotNil(fullHarness.node(identifier: "media.intake.photoLibrary"))
-        let cameraNode = try XCTUnwrap(fullHarness.node(identifier: "media.intake.camera"))
         XCTAssertTrue((clipboardNode.label ?? "").contains("Paste Image from Clipboard"))
-        XCTAssertTrue((cameraNode.label ?? "").contains("Take Photo"))
+        XCTAssertTrue((initialCameraNode.label ?? "").contains("Take Photo"))
 
         // Activate clipboard paste button -> converts JPEG, uploads via SFTP transport, injects terminal path.
         XCTAssertTrue(clipboardNode.element.accessibilityActivate())
@@ -428,6 +491,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         if !UIImagePickerController.isSourceTypeAvailable(.camera) {
             coordinator.dismiss()
             fullHarness.pumpLayout()
+            let cameraNode = try XCTUnwrap(fullHarness.waitUntilNode(identifier: "media.intake.camera"))
             XCTAssertTrue(cameraNode.element.accessibilityActivate())
             fullHarness.pumpLayout()
             XCTAssertEqual(coordinator.state, .failed(message: "Camera is not available on this device."))
@@ -472,18 +536,18 @@ final class VoiceMediaViewHostingTests: XCTestCase {
             }
             return false
         }
-        harness.pumpLayout()
 
-        let uploadingNode = try XCTUnwrap(harness.node(identifier: "media.upload.uploading"))
+        let uploadingNode = try XCTUnwrap(harness.waitUntilNode(identifier: "media.upload.uploading"))
         XCTAssertTrue((uploadingNode.label ?? "").contains("a4f1.jpg"))
         XCTAssertTrue((uploadingNode.label ?? "").contains("65 percent"))
+        harness.settleAnimations()
         let uploadingImage = harness.renderImage()
         XCTAssertTrue(imageContainsAccent(uploadingImage, match: { r, g, b in g > r + 40 && g > b + 20 }))
 
         await gate.release()
         await uploadTask.value
-        harness.pumpLayout()
-        XCTAssertNotNil(harness.node(identifier: "media.upload.succeeded"))
+        XCTAssertNotNil(harness.waitUntilNode(identifier: "media.upload.succeeded"))
+        XCTAssertTrue(harness.waitUntilNoNode(identifier: "media.upload.uploading"))
 
         // Explicit non-silent SFTP failure renders coral-red error banner with full reason & dismiss button.
         let failingCoordinator = MediaUploadCoordinator(
@@ -496,18 +560,18 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         defer { errorHarness.tearDown() }
 
         await failingCoordinator.uploadImageData(samplePNG)
-        errorHarness.pumpLayout()
 
-        let failedNode = try XCTUnwrap(errorHarness.node(identifier: "media.upload.failed"))
+        let failedNode = try XCTUnwrap(errorHarness.waitUntilNode(identifier: "media.upload.failed"))
         XCTAssertEqual(failedNode.label, "SFTP upload failed: SFTP subsystem refused on port 22")
 
+        errorHarness.settleAnimations()
         let errorImage = errorHarness.renderImage()
         XCTAssertTrue(imageContainsAccent(errorImage, match: { r, g, b in r > g + 40 && r > b + 40 }))
 
-        let dismissNode = try XCTUnwrap(errorHarness.node(identifier: "media.upload.dismiss"))
+        let dismissNode = try XCTUnwrap(errorHarness.waitUntilNode(identifier: "media.upload.dismiss"))
         XCTAssertEqual(dismissNode.label, "Dismiss upload banner")
         XCTAssertTrue(dismissNode.element.accessibilityActivate())
-        errorHarness.pumpLayout()
+        XCTAssertTrue(errorHarness.waitUntilNoNode(identifier: "media.upload.failed"))
         XCTAssertEqual(failingCoordinator.state, .idle)
     }
 

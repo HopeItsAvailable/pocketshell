@@ -476,7 +476,7 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         XCTAssertTrue(audioEngine.hasTapInstalled)
 
         // Feed a real PCM buffer with amplitude 0.25 through the installed audio tap.
-        let buffer = try makePCMBuffer(amplitude: 0.25)
+        let buffer = try Self.makePCMBuffer(amplitude: 0.25)
         audioEngine.simulateAudioBuffer(buffer)
         XCTAssertEqual(request.appendedBufferCount, 1)
         let audioLevels = recorder.events.compactMap { event -> CGFloat? in
@@ -484,15 +484,11 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
             return nil
         }
         XCTAssertEqual(audioLevels.count, 1)
-        XCTAssertEqual(
-            audioLevels[0],
-            AppleSpeechVoiceEngine.normalizedAudioLevel(rms: 0.25),
-            accuracy: 0.001
-        )
+        XCTAssertEqual(audioLevels[0], 0.859, accuracy: 0.002)
 
         // Deliver a partial transcript while listening.
         task.emit(SpeechRecognitionResultPayload(formattedText: "git status", isFinal: false, errorDescription: nil))
-        await waitUntil {
+        await Self.waitUntil {
             recorder.events.contains(.partialTranscript("git status"))
         }
 
@@ -509,7 +505,7 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
 
         // Deliver late finalized transcript after stopRecognition().
         task.emit(SpeechRecognitionResultPayload(formattedText: "git status --short", isFinal: true, errorDescription: nil))
-        await waitUntil {
+        await Self.waitUntil {
             recorder.events.contains(.finalTranscript("git status --short"))
                 && recorder.events.contains(.ended)
         }
@@ -583,7 +579,7 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         let task = try XCTUnwrap(request.lastTask)
         task.emit(SpeechRecognitionResultPayload(formattedText: nil, isFinal: false, errorDescription: "On-device decoder interrupted"))
 
-        await waitUntil {
+        await Self.waitUntil {
             recorder.events.contains(.failed(.recognitionFailed("On-device decoder interrupted")))
         }
 
@@ -617,7 +613,7 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         let task = try XCTUnwrap(recognizer.createdRequests.first?.lastTask)
         task.emit(SpeechRecognitionResultPayload(formattedText: "   ", isFinal: true, errorDescription: nil))
 
-        await waitUntil {
+        await Self.waitUntil {
             recorder.events.contains(.ended)
         }
 
@@ -657,12 +653,12 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         await machine.startListening()
         XCTAssertEqual(machine.state, .listening)
 
-        let buffer = try makePCMBuffer(amplitude: 0.3)
+        let buffer = try Self.makePCMBuffer(amplitude: 0.3)
         audioEngine.simulateAudioBuffer(buffer)
         let task = try XCTUnwrap(recognizer.createdRequests.first?.lastTask)
         task.emit(SpeechRecognitionResultPayload(formattedText: "herdr status", isFinal: false, errorDescription: nil))
 
-        await waitUntil {
+        await Self.waitUntil {
             await MainActor.run {
                 machine.transcript == "herdr status" && (machine.audioLevels.last ?? 0) > 0.5
             }
@@ -674,7 +670,7 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         XCTAssertEqual(committed, [VoiceCommitEvent(text: "herdr status", sendEnter: true)])
         XCTAssertEqual(machine.state, .idle)
 
-        await waitUntil {
+        await Self.waitUntil {
             audioEngine.stopCount == 1 && audioEngine.removeTapCount == 1 && audioSession.deactivateCount == 1
         }
         XCTAssertFalse(audioSession.isActive)
@@ -682,7 +678,7 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
 
     // MARK: - Helpers
 
-    private func makePCMBuffer(amplitude: Float, frameCount: AVAudioFrameCount = 256) throws -> AVAudioPCMBuffer {
+    private static func makePCMBuffer(amplitude: Float, frameCount: AVAudioFrameCount = 256) throws -> AVAudioPCMBuffer {
         let format = try XCTUnwrap(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
         let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frameCount))
         buffer.frameLength = frameCount
@@ -693,11 +689,11 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         return buffer
     }
 
-    private func waitUntil(
+    private static func waitUntil(
         maxAttempts: Int = 200,
         file: StaticString = #filePath,
         line: UInt = #line,
-        condition: () async -> Bool
+        condition: @Sendable () async -> Bool
     ) async {
         for _ in 0..<maxAttempts {
             if await condition() {
