@@ -17,45 +17,152 @@ private enum FakeAudioError: LocalizedError, Sendable {
 }
 
 private final class FakeAudioSession: SpeechAudioSessionProtocol, @unchecked Sendable {
+    private struct State {
+        var activationError: (any Error)?
+        var activateCount = 0
+        var deactivateCount = 0
+        var isActive = false
+    }
+
     private let lock = NSLock()
-    var activationError: (any Error)?
-    private(set) var activateCount = 0
-    private(set) var deactivateCount = 0
-    private(set) var isActive = false
+    private var state = State()
+
+    var activationError: (any Error)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.activationError
+        }
+        set {
+            lock.lock()
+            state.activationError = newValue
+            lock.unlock()
+        }
+    }
+
+    var activateCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.activateCount
+    }
+
+    var deactivateCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.deactivateCount
+    }
+
+    var isActive: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.isActive
+    }
 
     func configureAndActivate() throws {
         lock.lock()
         defer { lock.unlock() }
-        activateCount += 1
-        if let activationError {
+        state.activateCount += 1
+        if let activationError = state.activationError {
             throw activationError
         }
-        isActive = true
+        state.isActive = true
     }
 
     func deactivate() throws {
         lock.lock()
         defer { lock.unlock() }
-        deactivateCount += 1
-        isActive = false
+        state.deactivateCount += 1
+        state.isActive = false
     }
 }
 
 private final class FakeAudioEngine: SpeechAudioEngineProtocol, @unchecked Sendable {
+    private struct State {
+        var inputFormat: AVAudioFormat?
+        var startError: (any Error)?
+        var isRunning = false
+        var prepareCount = 0
+        var startCount = 0
+        var stopCount = 0
+        var installTapCount = 0
+        var removeTapCount = 0
+        var hasTapInstalled = false
+        var tapBlock: ((AVAudioPCMBuffer) -> Void)?
+    }
+
     private let lock = NSLock()
-    var inputFormat: AVAudioFormat?
-    var startError: (any Error)?
-    private(set) var isRunning = false
-    private(set) var prepareCount = 0
-    private(set) var startCount = 0
-    private(set) var stopCount = 0
-    private(set) var installTapCount = 0
-    private(set) var removeTapCount = 0
-    private(set) var hasTapInstalled = false
-    private var tapBlock: ((AVAudioPCMBuffer) -> Void)?
+    private var state: State
+
+    var inputFormat: AVAudioFormat? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.inputFormat
+        }
+        set {
+            lock.lock()
+            state.inputFormat = newValue
+            lock.unlock()
+        }
+    }
+
+    var startError: (any Error)? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.startError
+        }
+        set {
+            lock.lock()
+            state.startError = newValue
+            lock.unlock()
+        }
+    }
+
+    var isRunning: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.isRunning
+    }
+
+    var prepareCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.prepareCount
+    }
+
+    var startCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.startCount
+    }
+
+    var stopCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.stopCount
+    }
+
+    var installTapCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.installTapCount
+    }
+
+    var removeTapCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.removeTapCount
+    }
+
+    var hasTapInstalled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.hasTapInstalled
+    }
 
     init(inputFormat: AVAudioFormat? = AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1)) {
-        self.inputFormat = inputFormat
+        self.state = State(inputFormat: inputFormat)
     }
 
     func installInputTap(
@@ -65,56 +172,72 @@ private final class FakeAudioEngine: SpeechAudioEngineProtocol, @unchecked Senda
     ) {
         lock.lock()
         defer { lock.unlock() }
-        installTapCount += 1
-        hasTapInstalled = true
-        tapBlock = block
+        state.installTapCount += 1
+        state.hasTapInstalled = true
+        state.tapBlock = block
     }
 
     func removeInputTap() {
         lock.lock()
         defer { lock.unlock() }
-        removeTapCount += 1
-        hasTapInstalled = false
-        tapBlock = nil
+        state.removeTapCount += 1
+        state.hasTapInstalled = false
+        state.tapBlock = nil
     }
 
     func prepare() {
         lock.lock()
         defer { lock.unlock() }
-        prepareCount += 1
+        state.prepareCount += 1
     }
 
     func start() throws {
         lock.lock()
         defer { lock.unlock() }
-        startCount += 1
-        if let startError {
+        state.startCount += 1
+        if let startError = state.startError {
             throw startError
         }
-        isRunning = true
+        state.isRunning = true
     }
 
     func stop() {
         lock.lock()
         defer { lock.unlock() }
-        stopCount += 1
-        isRunning = false
+        state.stopCount += 1
+        state.isRunning = false
     }
 
     func simulateAudioBuffer(_ buffer: AVAudioPCMBuffer) {
         let block: ((AVAudioPCMBuffer) -> Void)?
         lock.lock()
-        block = tapBlock
+        block = state.tapBlock
         lock.unlock()
         block?(buffer)
     }
 }
 
 private final class FakeRecognitionTask: SpeechRecognitionTaskProtocol, @unchecked Sendable {
+    private struct State {
+        var finishCount = 0
+        var cancelCount = 0
+    }
+
     private let lock = NSLock()
-    private(set) var finishCount = 0
-    private(set) var cancelCount = 0
-    private var handler: (@Sendable (SpeechRecognitionResultPayload) -> Void)?
+    private var state = State()
+    private let handler: @Sendable (SpeechRecognitionResultPayload) -> Void
+
+    var finishCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.finishCount
+    }
+
+    var cancelCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.cancelCount
+    }
 
     init(handler: @escaping @Sendable (SpeechRecognitionResultPayload) -> Void) {
         self.handler = handler
@@ -122,43 +245,100 @@ private final class FakeRecognitionTask: SpeechRecognitionTaskProtocol, @uncheck
 
     func finish() {
         lock.lock()
-        finishCount += 1
+        state.finishCount += 1
         lock.unlock()
     }
 
     func cancel() {
         lock.lock()
-        cancelCount += 1
+        state.cancelCount += 1
         lock.unlock()
     }
 
     func emit(_ payload: SpeechRecognitionResultPayload) {
-        let currentHandler: (@Sendable (SpeechRecognitionResultPayload) -> Void)?
-        lock.lock()
-        currentHandler = handler
-        lock.unlock()
-        currentHandler?(payload)
+        handler(payload)
     }
 }
 
 private final class FakeRecognitionRequest: SpeechRecognitionRequestProtocol, @unchecked Sendable {
+    private struct State {
+        var shouldReportPartialResults = false
+        var addsPunctuation = false
+        var requiresOnDeviceRecognition = false
+        var appendedBufferCount = 0
+        var endAudioCount = 0
+        var lastTask: FakeRecognitionTask?
+    }
+
     private let lock = NSLock()
-    var shouldReportPartialResults = false
-    var addsPunctuation = false
-    var requiresOnDeviceRecognition = false
-    private(set) var appendedBufferCount = 0
-    private(set) var endAudioCount = 0
-    private(set) var lastTask: FakeRecognitionTask?
+    private var state = State()
+
+    var shouldReportPartialResults: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.shouldReportPartialResults
+        }
+        set {
+            lock.lock()
+            state.shouldReportPartialResults = newValue
+            lock.unlock()
+        }
+    }
+
+    var addsPunctuation: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.addsPunctuation
+        }
+        set {
+            lock.lock()
+            state.addsPunctuation = newValue
+            lock.unlock()
+        }
+    }
+
+    var requiresOnDeviceRecognition: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.requiresOnDeviceRecognition
+        }
+        set {
+            lock.lock()
+            state.requiresOnDeviceRecognition = newValue
+            lock.unlock()
+        }
+    }
+
+    var appendedBufferCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.appendedBufferCount
+    }
+
+    var endAudioCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.endAudioCount
+    }
+
+    var lastTask: FakeRecognitionTask? {
+        lock.lock()
+        defer { lock.unlock() }
+        return state.lastTask
+    }
 
     func append(_ buffer: AVAudioPCMBuffer) {
         lock.lock()
-        appendedBufferCount += 1
+        state.appendedBufferCount += 1
         lock.unlock()
     }
 
     func endAudio() {
         lock.lock()
-        endAudioCount += 1
+        state.endAudioCount += 1
         lock.unlock()
     }
 
@@ -167,7 +347,7 @@ private final class FakeRecognitionRequest: SpeechRecognitionRequestProtocol, @u
     ) -> any SpeechRecognitionTaskProtocol {
         let task = FakeRecognitionTask(handler: resultHandler)
         lock.lock()
-        lastTask = task
+        state.lastTask = task
         lock.unlock()
         return task
     }

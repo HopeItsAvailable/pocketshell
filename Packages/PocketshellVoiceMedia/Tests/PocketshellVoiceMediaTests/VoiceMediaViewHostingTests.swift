@@ -186,9 +186,10 @@ private final class HostedViewHarness<Content: View> {
     }
 }
 
-private final class StubClipboardProvider: ClipboardImageProvider, @unchecked Sendable {
-    var imagePresent: Bool
-    var dataToReturn: Data?
+@MainActor
+private final class StubClipboardProvider: ClipboardImageProvider {
+    let imagePresent: Bool
+    let dataToReturn: Data?
     private(set) var readCallCount = 0
 
     init(hasImage: Bool, data: Data?) {
@@ -196,12 +197,10 @@ private final class StubClipboardProvider: ClipboardImageProvider, @unchecked Se
         self.dataToReturn = data
     }
 
-    @MainActor
     var hasImage: Bool {
         imagePresent
     }
 
-    @MainActor
     func readImageData() -> Data? {
         readCallCount += 1
         return dataToReturn
@@ -537,7 +536,11 @@ final class VoiceMediaViewHostingTests: XCTestCase {
             return false
         }
 
-        let uploadingNode = try XCTUnwrap(harness.waitUntilNode(identifier: "media.upload.uploading"))
+        let uploadingNode = try XCTUnwrap(
+            harness.waitUntilNode(identifier: "media.upload.uploading") {
+                ($0.label ?? "").contains("65 percent")
+            }
+        )
         XCTAssertTrue((uploadingNode.label ?? "").contains("a4f1.jpg"))
         XCTAssertTrue((uploadingNode.label ?? "").contains("65 percent"))
         harness.settleAnimations()
