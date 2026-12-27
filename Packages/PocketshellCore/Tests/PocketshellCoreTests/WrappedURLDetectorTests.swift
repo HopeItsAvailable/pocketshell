@@ -207,7 +207,7 @@ final class WrappedURLDetectorTests: XCTestCase {
     }
 
     func testDoubleWidthCharactersMapVisualColumnsToCharacterOffsets() {
-        // 3 wide emojis (2 cols each = 6 cols), 1 space (col 6), then 24-char URL (cols 7...30)
+        // 3 wide emojis (2 cols each = 6 cols), 1 space (col 6), then 23-char URL (cols 7...29)
         let line = "🔗✅⚡ https://example.com/abc"
         let widths = [2, 2, 2] + Array(repeating: 1, count: line.count - 3)
         let mapping = TerminalRowSnapshot.columnMapping(forCellWidths: widths)
@@ -227,13 +227,13 @@ final class WrappedURLDetectorTests: XCTestCase {
             WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 7)?.url.absoluteString,
             "https://example.com/abc"
         )
-        // Col 30 is 'c' at end of URL (past `line.count == 28`)
+        // Col 29 is 'c' at end of URL (past `line.count == 27`)
         XCTAssertEqual(
-            WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 30)?.url.absoluteString,
+            WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 29)?.url.absoluteString,
             "https://example.com/abc"
         )
-        // Col 31 is past end of row
-        XCTAssertNil(WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 31))
+        // Col 30 is past end of row
+        XCTAssertNil(WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 30))
 
         // Wrapped 2-line URL preceded by 2 double-width CJK characters
         let wrappedRow0 = "中文 https://example.com/long/"

@@ -75,12 +75,12 @@ final class KeychainHostStoreTests: XCTestCase {
         let wireBlob = try XCTUnwrap(Data(base64Encoded: String(parts[1])))
         XCTAssertEqual(wireBlob.count, 4 + 11 + 4 + 32)
 
-        let algLen = wireBlob[0..<4].withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+        let algLen = wireBlob[0..<4].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
         XCTAssertEqual(algLen, 11)
         let algName = String(data: wireBlob[4..<15], encoding: .utf8)
         XCTAssertEqual(algName, "ssh-ed25519")
 
-        let keyLen = wireBlob[15..<19].withUnsafeBytes { $0.load(as: UInt32.self).bigEndian }
+        let keyLen = wireBlob[15..<19].withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).bigEndian }
         XCTAssertEqual(keyLen, 32)
         let wirePubKey = Data(wireBlob[19..<51])
 
