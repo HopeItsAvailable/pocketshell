@@ -75,11 +75,13 @@ xcodebuild test \
 
 - `Packages/PocketshellCore/` — Core Swift 6 package (`Models`, `Protocols`, `SSH`, `Terminal`) and `PocketshellCoreTests`.
 - `Packages/PocketshellUI/` — Swift 6 UI package (`Theme`, `Screens`, `Controls`, `Models`) and `PocketshellUITests`.
+- `Packages/PocketshellVoiceMedia/` — Swift 6 voice & media package (`Design`, `Voice`, `Media`) and `PocketshellVoiceMediaTests`.
 - `App/` — SwiftUI app shell (`PocketshellApp.swift`, `AppShellView.swift`) and `Info.plist`.
 - `project.yml` — XcodeGen project definition generating `Pocketshell.xcodeproj`.
 - `scripts/build-unsigned-ipa.sh` — Builds unsigned `Release-iphoneos` `Pocketshell.app` and zips `Payload/Pocketshell.app` into `build/Pocketshell.ipa`.
 - `.github/workflows/ios-ci.yml` — GitHub Actions `macos-15` CI workflow (unit tests, simulator build, and unsigned `.ipa` artifact).
 - `.github/workflows/ui-package-ci.yml` — GitHub Actions `macos-15` CI workflow running `PocketshellUI` tests on iOS Simulator.
+- `.github/workflows/voice-media-ci.yml` — GitHub Actions `macos-15` CI workflow running `PocketshellVoiceMedia` tests on iOS Simulator.
 
 ## Build, Test & Package (macOS)
 
