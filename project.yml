@@ -1,0 +1,46 @@
+name: Pocketshell
+options:
+  bundleIdPrefix: com.pocketshell
+  deploymentTarget:
+    iOS: "17.0"
+  xcodeVersion: "16.0"
+  createIntermediateGroups: true
+  defaultConfig: Release
+
+packages:
+  PocketshellCore:
+    path: Packages/PocketshellCore
+
+targets:
+  Pocketshell:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: App
+        excludes:
+          - Info.plist
+    dependencies:
+      - package: PocketshellCore
+        product: PocketshellCore
+    settings:
+      base:
+        INFOPLIST_FILE: App/Info.plist
+        PRODUCT_NAME: Pocketshell
+        PRODUCT_BUNDLE_IDENTIFIER: com.pocketshell.app
+        SWIFT_VERSION: "6.0"
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+schemes:
+  Pocketshell:
+    build:
+      targets:
+        Pocketshell: all
+    run:
+      config: Debug
+    archive:
+      config: Release

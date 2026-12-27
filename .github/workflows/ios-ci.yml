@@ -1,0 +1,98 @@
+name: iOS CI
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+
+concurrency:
+  group: ios-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-and-test:
+    name: Build, Test & Package Unsigned IPA
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Show Xcode environment
+        run: |
+          xcodebuild -version
+          swift --version
+
+      - name: Install XcodeGen if missing
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            brew install xcodegen
+          fi
+          xcodegen --version
+
+      - name: Select available iPhone iOS Simulator
+        run: |
+          SIM_ID=$(xcrun simctl list devices available -j | python3 -c '
+          import json, re, sys
+
+          data = json.load(sys.stdin)
+          devices = data.get("devices", {})
+
+          def runtime_version(key):
+              m = re.search(r"iOS-(\d+)-(\d+)", key)
+              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
+
+          ios_runtimes = sorted(
+              (k for k in devices.keys() if "SimRuntime.iOS-" in k),
+              key=runtime_version,
+              reverse=True,
+          )
+
+          for rt in ios_runtimes:
+              iphones = [
+                  d for d in devices.get(rt, [])
+                  if d.get("isAvailable", False) and "iPhone" in d.get("name", "")
+              ]
+              if iphones:
+                  iphones.sort(key=lambda d: ("Pro" not in d.get("name", ""), d.get("name", "")))
+                  chosen = iphones[0]
+                  name = chosen["name"]
+                  udid = chosen["udid"]
+                  print(udid)
+                  sys.stderr.write(f"Selected simulator: {name} ({udid}) on {rt}\n")
+                  sys.exit(0)
+
+          sys.stderr.write("error: no available iPhone iOS Simulator found\n")
+          sys.exit(1)
+          ')
+          echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
+
+      - name: Run PocketshellCore unit tests on iOS Simulator
+        run: |
+          cd Packages/PocketshellCore
+          xcodebuild test \
+            -scheme PocketshellCore \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -skipPackagePluginValidation \
+            -derivedDataPath ../../build/CoreTestDerivedData
+
+      - name: Generate Xcode project and build Pocketshell for iOS Simulator
+        run: |
+          xcodegen generate
+          xcodebuild build \
+            -project Pocketshell.xcodeproj \
+            -scheme Pocketshell \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -skipPackagePluginValidation \
+            -derivedDataPath build/SimDerivedData
+
+      - name: Build unsigned LiveContainer IPA
+        run: bash scripts/build-unsigned-ipa.sh
+
+      - name: Upload unsigned Pocketshell.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Pocketshell-unsigned-ipa
+          path: build/Pocketshell.ipa
+          if-no-files-found: error
