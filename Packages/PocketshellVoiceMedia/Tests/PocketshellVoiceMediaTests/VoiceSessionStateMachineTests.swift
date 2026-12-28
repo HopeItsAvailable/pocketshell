@@ -141,6 +141,28 @@ private actor MockSpeechBackend: SpeechRecognitionBackendProtocol {
     }
 }
 
+private actor MockBatchBackend: SpeechRecognitionBackendProtocol {
+    private var handler: (@Sendable (SpeechBackendEvent) -> Void)?
+    nonisolated var supportsLivePartialTranscripts: Bool { false }
+
+    func requestPermissions() async -> VoicePermissionStatus { .authorized }
+
+    func startRecognition(onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void) async throws {
+        handler = onEvent
+    }
+
+    func stopRecognition() async {
+        let current = handler
+        handler = nil
+        current?(.finalTranscript("git rebase main"))
+        current?(.ended)
+    }
+
+    func cancelRecognition() async {
+        handler = nil
+    }
+}
+
 @MainActor
 final class VoiceSessionStateMachineTests: XCTestCase {
     func testMicrophonePermissionDeniedSurfacesErrorWithoutStartingRecognition() async {
@@ -705,33 +727,6 @@ final class VoiceSessionStateMachineTests: XCTestCase {
     }
 
     func testBatchWhisperBackendDefersCommitUntilTranscriptionCompletes() async {
-        final class MockBatchBackend: SpeechRecognitionBackendProtocol, @unchecked Sendable {
-            private let lock = NSLock()
-            private var handler: (@Sendable (SpeechBackendEvent) -> Void)?
-            var supportsLivePartialTranscripts: Bool { false }
-
-            func requestPermissions() async -> VoicePermissionStatus { .authorized }
-            func startRecognition(onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void) async throws {
-                lock.lock()
-                handler = onEvent
-                lock.unlock()
-            }
-            func stopRecognition() async {
-                let current: (@Sendable (SpeechBackendEvent) -> Void)?
-                lock.lock()
-                current = handler
-                handler = nil
-                lock.unlock()
-                current?(.finalTranscript("git rebase main"))
-                current?(.ended)
-            }
-            func cancelRecognition() async {
-                lock.lock()
-                handler = nil
-                lock.unlock()
-            }
-        }
-
         let batchBackend = MockBatchBackend()
         var committed: [VoiceCommitEvent] = []
         let machine = VoiceSessionStateMachine(
