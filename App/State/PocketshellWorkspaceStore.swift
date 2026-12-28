@@ -35,8 +35,8 @@ struct HostEditorSession: Identifiable, Equatable {
 
 /// Application composition root coordinating `PocketshellCore` (Keychain, Citadel SSH/SFTP,
 /// SwiftTerm), `PocketshellUI` (Hosts, Editor, Settings, Workspace, CommandDial, ExtraKeys,
-/// ArrowTrackpad, URLConfirmation), and `PocketshellVoiceMedia` (Apple Speech voice dictation &
-/// EXIF-preserving SFTP image upload).
+/// ArrowTrackpad, CopySheet, URLConfirmation), and `PocketshellVoiceMedia` (Apple Speech &
+/// OpenAI-compatible Whisper API voice dictation, plus EXIF-preserving SFTP image upload).
 @MainActor
 @Observable
 final class PocketshellWorkspaceStore {

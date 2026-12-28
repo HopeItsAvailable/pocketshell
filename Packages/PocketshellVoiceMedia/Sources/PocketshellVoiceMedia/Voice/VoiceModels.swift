@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import UIKit
 
-/// User-facing errors produced by the on-device Voice Control subsystem.
+/// User-facing errors produced by the Voice Control subsystem.
 public enum VoiceError: Error, Equatable, Sendable, LocalizedError {
     case microphonePermissionDenied
     case speechPermissionDenied
