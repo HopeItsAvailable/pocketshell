@@ -290,6 +290,156 @@ final class MediaUploadCoordinatorTests: XCTestCase {
         )
     }
 
+    func testMultiPhotoBatchUploadTracksProgressAndInjectsSpaceSeparatedPaths() async throws {
+        let gateForSecond = AsyncUploadGate()
+        let counter = BatchHexCounter(["a001", "b002", "c003"])
+        let uploadTracker = BatchUploadTracker()
+
+        let transport = ClosureMediaUploadTransport { _, remoteDir, filename, onProgress in
+            let index = await uploadTracker.record(filename: filename)
+            onProgress(0.5)
+            if index == 2 {
+                await gateForSecond.waitForRelease()
+            }
+            onProgress(1.0)
+            return "\(remoteDir)/\(filename)"
+        }
+
+        var injectedPayloads: [String] = []
+        let config = MediaUploadConfiguration(
+            remoteDirectory: "C:/Users/HaMik/.term-uploads",
+            pathRewrite: PathRewriteConfig(
+                sftpPrefix: "C:/Users/HaMik",
+                ptyPrefix: "/mnt/c/Users/HaMik"
+            ),
+            appendTrailingSpace: true
+        )
+        let coordinator = MediaUploadCoordinator(
+            transport: transport,
+            configuration: config,
+            onInjectTerminalPath: { injectedPayloads.append($0) }
+        )
+
+        let img1 = try makePNGWithEXIF(width: 240, height: 180, dateTimeOriginal: "2026:12:27 10:00:01")
+        let img2 = try makePNGWithEXIF(width: 240, height: 180, dateTimeOriginal: "2026:12:27 10:00:02")
+        let img3 = try makePNGWithEXIF(width: 240, height: 180, dateTimeOriginal: "2026:12:27 10:00:03")
+        let fixedDate = makeUTCDate(year: 2026, month: 12, day: 27, hour: 10, minute: 0, second: 0)
+
+        let batchTask = Task {
+            await coordinator.uploadImageBatch(
+                [img1, img2, img3],
+                date: fixedDate,
+                randomHex: { counter.next() }
+            )
+        }
+
+        // Wait until image 2 of 3 is actively uploading at 50%.
+        var observedSecondInFlight = false
+        for _ in 0..<250 {
+            if let bp = coordinator.batchProgress,
+               bp.currentIndex == 2,
+               bp.totalCount == 3,
+               case let .uploading(progress, filename) = coordinator.state,
+               progress >= 0.5,
+               filename == "img-20261227-100000-b002.jpg" {
+                observedSecondInFlight = true
+                break
+            }
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertTrue(observedSecondInFlight)
+
+        await gateForSecond.release()
+        await batchTask.value
+
+        let expectedCombined =
+            "/mnt/c/Users/HaMik/.term-uploads/img-20261227-100000-a001.jpg "
+            + "/mnt/c/Users/HaMik/.term-uploads/img-20261227-100000-b002.jpg "
+            + "/mnt/c/Users/HaMik/.term-uploads/img-20261227-100000-c003.jpg "
+
+        XCTAssertEqual(coordinator.state, .succeeded(injectedPath: expectedCombined))
+        XCTAssertEqual(
+            coordinator.batchProgress,
+            MediaUploadBatchProgress(currentIndex: 3, totalCount: 3, completedCount: 3, failedCount: 0)
+        )
+        XCTAssertEqual(injectedPayloads, [expectedCombined])
+        let uploaded = await uploadTracker.filenames
+        XCTAssertEqual(uploaded.count, 3)
+    }
+
+    func testMultiPhotoBatchPartialFailureContinuesRemainingInjectsSucceededAndSurfacesError() async throws {
+        let counter = BatchHexCounter(["1111", "2222", "3333"])
+        let transport = ClosureMediaUploadTransport { _, remoteDir, filename, onProgress in
+            onProgress(0.3)
+            if filename.contains("2222") {
+                throw MockSFTPError.subsystemUnavailable("Disk quota exceeded on image 2")
+            }
+            onProgress(1.0)
+            return "\(remoteDir)/\(filename)"
+        }
+
+        var injectedPayloads: [String] = []
+        let coordinator = MediaUploadCoordinator(
+            transport: transport,
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            onInjectTerminalPath: { injectedPayloads.append($0) }
+        )
+
+        let img1 = try makePNGWithEXIF(width: 200, height: 200, dateTimeOriginal: "2026:12:27 11:00:01")
+        let img2 = try makePNGWithEXIF(width: 200, height: 200, dateTimeOriginal: "2026:12:27 11:00:02")
+        let img3 = try makePNGWithEXIF(width: 200, height: 200, dateTimeOriginal: "2026:12:27 11:00:03")
+        let fixedDate = makeUTCDate(year: 2026, month: 12, day: 27, hour: 11, minute: 0, second: 0)
+
+        await coordinator.uploadImageBatch(
+            [img1, img2, img3],
+            date: fixedDate,
+            randomHex: { counter.next() }
+        )
+
+        // Succeeded photos 1 and 3 must still be injected into the terminal PTY.
+        let expectedInjected =
+            "/home/cisco/.term-uploads/img-20261227-110000-1111.jpg "
+            + "/home/cisco/.term-uploads/img-20261227-110000-3333.jpg "
+        XCTAssertEqual(injectedPayloads, [expectedInjected])
+
+        // Explicit failure error must surface without silently dropping the failure.
+        guard case let .failed(message) = coordinator.state else {
+            XCTFail("Expected .failed state on partial batch failure, got \(coordinator.state)")
+            return
+        }
+        XCTAssertTrue(message.contains("2 of 3"))
+        XCTAssertTrue(message.contains("Disk quota exceeded on image 2"))
+        XCTAssertEqual(
+            coordinator.batchProgress,
+            MediaUploadBatchProgress(currentIndex: 3, totalCount: 3, completedCount: 2, failedCount: 1)
+        )
+    }
+
+    func testMultiPhotoBatchAllFailuresInjectsNothingAndSurfacesError() async throws {
+        let transport = ClosureMediaUploadTransport { _, _, _, _ in
+            throw MockSFTPError.subsystemUnavailable("SFTP connection lost")
+        }
+
+        var injectedPayloads: [String] = []
+        let coordinator = MediaUploadCoordinator(
+            transport: transport,
+            onInjectTerminalPath: { injectedPayloads.append($0) }
+        )
+
+        let img1 = try makePNGWithEXIF(width: 120, height: 120, dateTimeOriginal: "2026:12:27 12:00:01")
+        let img2 = try makePNGWithEXIF(width: 120, height: 120, dateTimeOriginal: "2026:12:27 12:00:02")
+
+        await coordinator.uploadImageBatch([img1, img2])
+
+        XCTAssertTrue(injectedPayloads.isEmpty)
+        guard case let .failed(message) = coordinator.state else {
+            XCTFail("Expected .failed state when all batch images fail")
+            return
+        }
+        XCTAssertTrue(message.contains("2 of 2"))
+        XCTAssertTrue(message.contains("SFTP connection lost"))
+    }
+
     // MARK: - Helpers
 
     private func makeUTCDate(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int) -> Date {
@@ -335,5 +485,32 @@ final class MediaUploadCoordinatorTests: XCTestCase {
         CGImageDestinationAddImage(destination, image, properties as CFDictionary)
         XCTAssertTrue(CGImageDestinationFinalize(destination))
         return mutableData as Data
+    }
+}
+
+private final class BatchHexCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private let values: [String]
+    private var cursor = 0
+
+    init(_ values: [String]) {
+        self.values = values
+    }
+
+    func next() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = values[cursor % values.count]
+        cursor += 1
+        return value
+    }
+}
+
+private actor BatchUploadTracker {
+    private(set) var filenames: [String] = []
+
+    func record(filename: String) -> Int {
+        filenames.append(filename)
+        return filenames.count
     }
 }

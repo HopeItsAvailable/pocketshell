@@ -143,18 +143,30 @@ final class HostAndThemeAdapterTests: XCTestCase {
         let wrappedMatch = DetectedURLMatch(
             url: wrappedURL,
             displayString: wrappedURL.absoluteString,
-            source: .wrappedText
+            source: .wrappedText,
+            isMultiLine: true
         )
         let wrappedPayload = try XCTUnwrap(URLConfirmationAdapter.makePayload(from: wrappedMatch))
         XCTAssertEqual(wrappedPayload.url, wrappedURL)
         XCTAssertTrue(wrappedPayload.isWrappedAcrossLines)
         XCTAssertTrue(wrappedPayload.isBrowserOpenable)
 
+        let singleLineURL = try XCTUnwrap(URL(string: "https://example.com/single-line"))
+        let singleLineMatch = DetectedURLMatch(
+            url: singleLineURL,
+            displayString: singleLineURL.absoluteString,
+            source: .wrappedText,
+            isMultiLine: false
+        )
+        let singleLinePayload = try XCTUnwrap(URLConfirmationAdapter.makePayload(from: singleLineMatch))
+        XCTAssertFalse(singleLinePayload.isWrappedAcrossLines)
+
         let osc8URL = try XCTUnwrap(URL(string: "https://tailscale.com/admin"))
         let osc8Match = DetectedURLMatch(
             url: osc8URL,
             displayString: osc8URL.absoluteString,
-            source: .osc8
+            source: .osc8,
+            isMultiLine: false
         )
         let osc8Payload = try XCTUnwrap(URLConfirmationAdapter.makePayload(from: osc8Match))
         XCTAssertEqual(osc8Payload.url, osc8URL)

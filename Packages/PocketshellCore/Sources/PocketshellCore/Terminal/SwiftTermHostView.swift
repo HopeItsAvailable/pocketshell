@@ -743,16 +743,30 @@ public struct SwiftTermHostView: UIViewRepresentable {
                 return
             }
 
+            let contextRadius = 4
             var startRow = scrollInvariantTappedRow
             while let currentLine = terminal.getScrollInvariantLine(row: startRow),
                   currentLine.isWrapped,
                   terminal.getScrollInvariantLine(row: startRow - 1) != nil {
                 startRow -= 1
             }
+            for _ in 0..<contextRadius {
+                guard startRow > 0,
+                      terminal.getScrollInvariantLine(row: startRow - 1) != nil else {
+                    break
+                }
+                startRow -= 1
+            }
 
             var endRow = scrollInvariantTappedRow
             while let nextLine = terminal.getScrollInvariantLine(row: endRow + 1),
                   nextLine.isWrapped {
+                endRow += 1
+            }
+            for _ in 0..<contextRadius {
+                guard terminal.getScrollInvariantLine(row: endRow + 1) != nil else {
+                    break
+                }
                 endRow += 1
             }
 

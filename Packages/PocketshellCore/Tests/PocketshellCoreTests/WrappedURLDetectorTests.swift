@@ -14,6 +14,7 @@ final class WrappedURLDetectorTests: XCTestCase {
         let match = WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 12)
         XCTAssertEqual(match?.url.absoluteString, "https://github.com/migueldeicaza/SwiftTerm")
         XCTAssertEqual(match?.source, .wrappedText)
+        XCTAssertEqual(match?.isMultiLine, false)
     }
 
     func testTwoLineWrappedURLTappedOnBothLines() {
@@ -33,10 +34,12 @@ final class WrappedURLDetectorTests: XCTestCase {
         let matchLine1 = WrappedURLDetector.detectURL(in: rows, tappedRow: 0, tappedColumn: 10)
         XCTAssertEqual(matchLine1?.url.absoluteString, expected)
         XCTAssertEqual(matchLine1?.source, .wrappedText)
+        XCTAssertEqual(matchLine1?.isMultiLine, true)
 
         let matchLine2 = WrappedURLDetector.detectURL(in: rows, tappedRow: 1, tappedColumn: 5)
         XCTAssertEqual(matchLine2?.url.absoluteString, expected)
         XCTAssertEqual(matchLine2?.source, .wrappedText)
+        XCTAssertEqual(matchLine2?.isMultiLine, true)
     }
 
     func testThreeLineWrappedURLTappedOnLine1Line2AndLine3() {
@@ -260,5 +263,175 @@ final class WrappedURLDetectorTests: XCTestCase {
             WrappedURLDetector.detectURL(in: wrappedRows, tappedRow: 1, tappedColumn: 4)?.url.absoluteString,
             expectedWrapped
         )
+    }
+
+    // MARK: - TUI-Wrapped Non-Soft-Wrapped URL Reconstruction
+
+    func testTUIWrappedTwoLineIndentedURLFrom46ColViewportTappedOnBothRows() {
+        let expected = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3"
+
+        // Case A: Exact live 46-column terminal rows padded with trailing spaces (as SwiftTerm emits).
+        let paddedRows = [
+            TerminalRowSnapshot(
+                text: "  stays live at                               ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ssion/00d428432944c9f3 whenever you're      ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let tapRow1Padded = WrappedURLDetector.detectURL(in: paddedRows, tappedRow: 1, tappedColumn: 14)
+        XCTAssertEqual(tapRow1Padded?.url.absoluteString, expected)
+        XCTAssertEqual(tapRow1Padded?.source, .wrappedText)
+        XCTAssertEqual(tapRow1Padded?.isMultiLine, true)
+
+        let tapRow2Padded = WrappedURLDetector.detectURL(in: paddedRows, tappedRow: 2, tappedColumn: 8)
+        XCTAssertEqual(tapRow2Padded?.url.absoluteString, expected)
+        XCTAssertEqual(tapRow2Padded?.source, .wrappedText)
+        XCTAssertEqual(tapRow2Padded?.isMultiLine, true)
+
+        // Tapping prose after the URL or leading indent spaces must not match.
+        XCTAssertNil(WrappedURLDetector.detectURL(in: paddedRows, tappedRow: 2, tappedColumn: 30))
+        XCTAssertNil(WrappedURLDetector.detectURL(in: paddedRows, tappedRow: 2, tappedColumn: 0))
+        XCTAssertNil(WrappedURLDetector.detectURL(in: paddedRows, tappedRow: 0, tappedColumn: 5))
+
+        // Case B: Unpadded trimmed rows matching the exact same 46-col screenshot layout.
+        let unpaddedRows = [
+            TerminalRowSnapshot(text: "  stays live at", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "  https://windows-20.tail41b962.ts.net:8443/se", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "  ssion/00d428432944c9f3 whenever you're", isWrappedFromPrevious: false)
+        ]
+
+        let tapRow1 = WrappedURLDetector.detectURL(in: unpaddedRows, tappedRow: 1, tappedColumn: 10)
+        XCTAssertEqual(tapRow1?.url.absoluteString, expected)
+        XCTAssertEqual(tapRow1?.isMultiLine, true)
+
+        let tapRow2 = WrappedURLDetector.detectURL(in: unpaddedRows, tappedRow: 2, tappedColumn: 6)
+        XCTAssertEqual(tapRow2?.url.absoluteString, expected)
+        XCTAssertEqual(tapRow2?.isMultiLine, true)
+    }
+
+    func testTUIWrappedThreeLineIndentedAndBoxBorderedURLTappedOnAllRows() {
+        let expected = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3/artifacts/run-987654?tab=logs"
+
+        // 3-line indented TUI URL (all isWrappedFromPrevious = false).
+        let indentedRows = [
+            TerminalRowSnapshot(text: "  https://windows-20.tail41b962.ts.net:8443/se", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "  ssion/00d428432944c9f3/artifacts/run-987654?", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "  tab=logs ready                              ", isWrappedFromPrevious: false)
+        ]
+
+        for (row, col) in [(0, 12), (1, 15), (2, 4)] {
+            let match = WrappedURLDetector.detectURL(in: indentedRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping indented row \(row)")
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+
+        // 3-line box-bordered TUI URL (`│  ...  │`).
+        let boxedRows = [
+            TerminalRowSnapshot(text: "│  https://windows-20.tail41b962.ts.net:8443/se │", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "│  ssion/00d428432944c9f3/artifacts/run-987654? │", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "│  tab=logs                                     │", isWrappedFromPrevious: false)
+        ]
+
+        for (row, col) in [(0, 10), (1, 12), (2, 5)] {
+            let match = WrappedURLDetector.detectURL(in: boxedRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping boxed row \(row)")
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+    }
+
+    func testTUIWrappedNegativeCasesDoNotOverStitchSeparateLines() {
+        // 1. URL ends well short of the 46-col wrap width -> unrelated indented text on next row MUST NOT join.
+        let shortURLRows = [
+            TerminalRowSnapshot(
+                text: "  stays live at                               ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://example.com/short                   ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  whenever you're ready                       ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let shortMatch = WrappedURLDetector.detectURL(in: shortURLRows, tappedRow: 1, tappedColumn: 10)
+        XCTAssertEqual(shortMatch?.url.absoluteString, "https://example.com/short")
+        XCTAssertEqual(shortMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: shortURLRows, tappedRow: 2, tappedColumn: 5))
+
+        // 2. URL runs to the edge but ends with sentence punctuation (`.`) -> MUST NOT join next line.
+        let punctuatedEdgeRows = [
+            TerminalRowSnapshot(
+                text: "  See https://windows-20.tail41b962.ts.net/ok.",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  nextword continues the paragraph            ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let punctuatedMatch = WrappedURLDetector.detectURL(in: punctuatedEdgeRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(punctuatedMatch?.url.absoluteString, "https://windows-20.tail41b962.ts.net/ok")
+        XCTAssertEqual(punctuatedMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: punctuatedEdgeRows, tappedRow: 1, tappedColumn: 4))
+
+        // 3. Two stacked separate URLs on consecutive indented rows -> MUST NOT join into one URL.
+        let stackedURLRows = [
+            TerminalRowSnapshot(
+                text: "  https://windows-20.tail41b962.ts.net:8443/aa",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://windows-20.tail41b962.ts.net:8443/bb",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let firstURL = WrappedURLDetector.detectURL(in: stackedURLRows, tappedRow: 0, tappedColumn: 10)
+        let secondURL = WrappedURLDetector.detectURL(in: stackedURLRows, tappedRow: 1, tappedColumn: 10)
+        XCTAssertEqual(firstURL?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/aa")
+        XCTAssertEqual(firstURL?.isMultiLine, false)
+        XCTAssertEqual(secondURL?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/bb")
+        XCTAssertEqual(secondURL?.isMultiLine, false)
+
+        // 4. Mismatched left indent -> MUST NOT join.
+        let mismatchedIndentRows = [
+            TerminalRowSnapshot(
+                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "    indented-child-item                       ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let mismatch = WrappedURLDetector.detectURL(in: mismatchedIndentRows, tappedRow: 0, tappedColumn: 10)
+        XCTAssertEqual(mismatch?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/se")
+        XCTAssertEqual(mismatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: mismatchedIndentRows, tappedRow: 1, tappedColumn: 6))
+
+        // 5. Bullet item on next row -> MUST NOT join.
+        let bulletNextRows = [
+            TerminalRowSnapshot(
+                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  - next bullet item                          ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let bulletMatch = WrappedURLDetector.detectURL(in: bulletNextRows, tappedRow: 0, tappedColumn: 10)
+        XCTAssertEqual(bulletMatch?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/se")
+        XCTAssertEqual(bulletMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: bulletNextRows, tappedRow: 1, tappedColumn: 5))
     }
 }

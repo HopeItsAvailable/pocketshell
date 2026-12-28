@@ -265,6 +265,22 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let injectedTilde = await waitUntil { tildeTransport.sentBytesConcatenated == expectedTildeInjected }
         XCTAssertTrue(injectedTilde)
 
+        // Verify multi-photo batch upload rewrites all Windows paths and injects space-separated paths to winSession
+        winTransport.clearSentPayloads()
+        let batchHex = BatchAppHexSequence(["aa01", "bb02"])
+        await winSession.uploadCoordinator.uploadImageBatch(
+            [pngData, pngData],
+            date: fixedDate,
+            randomHex: { batchHex.next() }
+        )
+        let expectedBatchInjected =
+            "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-aa01.jpg "
+            + "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-bb02.jpg "
+        XCTAssertEqual(winSession.uploadCoordinator.state, .succeeded(injectedPath: expectedBatchInjected))
+        let injectedBatchOnWin = await waitUntil { winTransport.sentBytesConcatenated == expectedBatchInjected }
+        XCTAssertTrue(injectedBatchOnWin)
+        XCTAssertEqual(macTransport.sentBytesConcatenated, "")
+
         // Verify explicit non-silent error surfacing on SFTP failure
         tildeTransport.configureUpload(failure: MockUploadError.sftpFailed("SFTP subsystem disabled"))
         tildeTransport.clearSentPayloads()
@@ -329,14 +345,32 @@ final class WorkspaceIntegrationTests: XCTestCase {
         store.deleteSnippet(snippet.id)
         XCTAssertFalse(store.snippets.contains(where: { $0.id == snippet.id }))
 
-        // 5. Wrapped URL tap opens confirmation payload and does not crash or auto-open
+        // 5. Wrapped URL tap opens confirmation payload with accurate isWrappedAcrossLines flag
         let wrappedURL = try XCTUnwrap(URL(string: "https://example.com/very/long/path"))
         store.handleURLTap(
-            DetectedURLMatch(url: wrappedURL, displayString: wrappedURL.absoluteString, source: .wrappedText),
+            DetectedURLMatch(
+                url: wrappedURL,
+                displayString: wrappedURL.absoluteString,
+                source: .wrappedText,
+                isMultiLine: true
+            ),
             for: session.id
         )
         XCTAssertEqual(store.pendingURL?.url, wrappedURL)
         XCTAssertEqual(store.pendingURL?.isWrappedAcrossLines, true)
+
+        let singleLineURL = try XCTUnwrap(URL(string: "https://example.com/single"))
+        store.handleURLTap(
+            DetectedURLMatch(
+                url: singleLineURL,
+                displayString: singleLineURL.absoluteString,
+                source: .wrappedText,
+                isMultiLine: false
+            ),
+            for: session.id
+        )
+        XCTAssertEqual(store.pendingURL?.url, singleLineURL)
+        XCTAssertEqual(store.pendingURL?.isWrappedAcrossLines, false)
     }
 
     @MainActor
@@ -596,5 +630,23 @@ final class WorkspaceIntegrationTests: XCTestCase {
         store.handlePinchFontSizeChange(9.0)
         XCTAssertEqual(store.settings.fontSize, 10.0)
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 10.0)
+    }
+}
+
+private final class BatchAppHexSequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private let items: [String]
+    private var idx = 0
+
+    init(_ items: [String]) {
+        self.items = items
+    }
+
+    func next() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = items[idx % items.count]
+        idx += 1
+        return value
     }
 }

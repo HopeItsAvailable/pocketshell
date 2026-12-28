@@ -99,18 +99,53 @@ public struct TerminalRowSnapshot: Sendable {
     }
 }
 
-/// Pure-Swift multi-line soft-wrapped URL & OSC 8 hyperlink detector.
+/// Pure-Swift multi-line soft-wrapped, TUI-wrapped, and OSC 8 hyperlink detector.
 ///
-/// Reconstructs logical lines across 2+ consecutive soft-wrapped terminal rows so tapping
-/// any row of a wrapped URL returns the complete, intact `http://` or `https://` URL.
+/// Reconstructs logical lines across:
+/// 1. Explicit OSC 8 hyperlinks (single-line or multi-line).
+/// 2. Terminal soft-wrapped lines (`isWrappedFromPrevious == true`).
+/// 3. TUI-wrapped lines (`isWrappedFromPrevious == false`) where applications like `agy`,
+///    `herdr`, or `tmux` wrap long URLs via cursor positioning with consistent left indentation
+///    or box-drawing borders (`│`).
 public enum WrappedURLDetector {
     private static let allowedSchemes: Set<String> = ["http", "https"]
+    private static let minimumTUIWrapWidth = 32
+    private static let verticalBorderChars: Set<Character> = [
+        "│", "┃", "║", "┆", "┇", "┊", "┋", "|"
+    ]
+    private static let bulletLeadingChars: Set<Character> = [
+        "•", "◦", "▪", "▫", "▸", "▹", "→", "‣"
+    ]
+    private static let sentenceStopChars: Set<Character> = [
+        ".", ",", ";", "!", ")", "]", "}"
+    ]
+
+    private struct RowLayout {
+        let chars: [Character]
+        let leftBorder: Character?
+        let leftBorderIndex: Int?
+        let leftIndent: Int
+        let contentStart: Int
+        let contentEnd: Int
+        let rightBorder: Character?
+        let rightBorderIndex: Int?
+
+        var hasContent: Bool {
+            contentStart < contentEnd
+        }
+    }
+
+    private struct StitchedChar {
+        let char: Character
+        let row: Int
+        let offsetInRow: Int
+    }
 
     /// Detects an `http://` or `https://` URL at `(tappedRow, tappedColumn)`.
     ///
     /// Priority:
     /// 1. Explicit OSC 8 hyperlink on the tapped cell (returns `nil` if OSC 8 uses a disallowed scheme).
-    /// 2. Soft-wrapped text reconstruction joining consecutive wrapped rows backward and forward.
+    /// 2. Soft-wrapped and TUI-wrapped text reconstruction joining consecutive wrapped rows backward and forward.
     public static func detectURL(
         in rows: [TerminalRowSnapshot],
         tappedRow: Int,
@@ -122,10 +157,16 @@ public enum WrappedURLDetector {
 
         switch rows[tappedRow].osc8Resolution(at: tappedColumn) {
         case .allowed(let osc8URL):
+            let multiLineOSC8 = doesOSC8SpanMultipleRows(
+                url: osc8URL,
+                in: rows,
+                tappedRow: tappedRow
+            )
             return DetectedURLMatch(
                 url: osc8URL,
                 displayString: osc8URL.absoluteString,
-                source: .osc8
+                source: .osc8,
+                isMultiLine: multiLineOSC8
             )
         case .disallowed:
             return nil
@@ -139,6 +180,10 @@ public enum WrappedURLDetector {
             return nil
         }
 
+        let layouts = rows.map { parseLayout(for: $0.text) }
+        let windowWidth = rows.map { $0.text.count }.max() ?? 0
+
+        // 1. Expand across standard terminal soft-wrapped lines (`isWrappedFromPrevious == true`).
         var startRow = tappedRow
         while startRow > 0 && rows[startRow].isWrappedFromPrevious {
             startRow -= 1
@@ -149,20 +194,73 @@ public enum WrappedURLDetector {
             endRow += 1
         }
 
-        var joinedText = ""
-        var tappedOffsetInJoined = 0
-
-        for rowIndex in startRow...endRow {
-            let rowText = rows[rowIndex].text
-            if rowIndex < tappedRow {
-                tappedOffsetInJoined += rowText.count
+        // 2. Expand backward across TUI-wrapped continuations (`isWrappedFromPrevious == false`)
+        //    so tapping row 2 or row 3 of a TUI-indented wrapped URL finds its `https://` origin.
+        var tuiJoinedBefore = Set<Int>()
+        while startRow > 0, !rows[startRow].isWrappedFromPrevious {
+            let prev = startRow - 1
+            if canLinkTUIContinuation(
+                previous: layouts[prev],
+                next: layouts[startRow],
+                windowWidth: windowWidth
+            ) {
+                tuiJoinedBefore.insert(startRow)
+                startRow = prev
+                while startRow > 0 && rows[startRow].isWrappedFromPrevious {
+                    startRow -= 1
+                }
+            } else {
+                break
             }
-            joinedText.append(rowText)
         }
 
-        tappedOffsetInJoined += targetCharOffset
+        // 3. Expand forward across TUI-wrapped continuations so tapping row 1 of a TUI-wrapped URL
+        //    collects all remaining continuation rows.
+        while endRow + 1 < rows.count {
+            let next = endRow + 1
+            if rows[next].isWrappedFromPrevious {
+                endRow = next
+            } else if canLinkTUIContinuation(
+                previous: layouts[endRow],
+                next: layouts[next],
+                windowWidth: windowWidth
+            ) {
+                tuiJoinedBefore.insert(next)
+                endRow = next
+            } else {
+                break
+            }
+        }
 
-        return detectURL(inLogicalLine: joinedText, tappedOffset: tappedOffsetInJoined)
+        // 4. Assemble the stitched character stream with exact source row/offset provenance.
+        var stitched: [StitchedChar] = []
+        var tappedOffsetInStitched: Int?
+
+        for rowIndex in startRow...endRow {
+            let layout = layouts[rowIndex]
+            let isTUIContinuation = tuiJoinedBefore.contains(rowIndex)
+            let isFollowedByTUIContinuation = tuiJoinedBefore.contains(rowIndex + 1)
+
+            let sliceStart = isTUIContinuation ? layout.contentStart : 0
+            let sliceEnd = (isFollowedByTUIContinuation || (isTUIContinuation && layout.rightBorder != nil))
+                ? layout.contentEnd
+                : layout.chars.count
+
+            guard sliceStart < sliceEnd else { continue }
+
+            for offset in sliceStart..<sliceEnd {
+                if rowIndex == tappedRow && offset == targetCharOffset {
+                    tappedOffsetInStitched = stitched.count
+                }
+                stitched.append(StitchedChar(char: layout.chars[offset], row: rowIndex, offsetInRow: offset))
+            }
+        }
+
+        guard let tappedOffset = tappedOffsetInStitched else {
+            return nil
+        }
+
+        return detectURL(inStitched: stitched, tappedOffset: tappedOffset)
     }
 
     /// Resolves SwiftTerm's OSC 8 payload string (`"params;url"` or direct URL) distinguishing
@@ -211,6 +309,175 @@ public enum WrappedURLDetector {
         return true
     }
 
+    // MARK: - TUI Wrap Layout & Stitching Heuristics
+
+    private static func doesOSC8SpanMultipleRows(
+        url: URL,
+        in rows: [TerminalRowSnapshot],
+        tappedRow: Int
+    ) -> Bool {
+        let neighborIndices = [tappedRow - 1, tappedRow + 1].filter { rows.indices.contains($0) }
+        for neighbor in neighborIndices {
+            let colCount = rows[neighbor].text.count
+            for col in 0..<colCount {
+                if rows[neighbor].osc8Link(at: col) == url {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func parseLayout(for text: String) -> RowLayout {
+        let chars = Array(text)
+        let count = chars.count
+        var index = 0
+
+        // Leading spaces before an optional left TUI border.
+        while index < count && chars[index] == " " {
+            index += 1
+        }
+
+        var leftBorder: Character?
+        var leftBorderIndex: Int?
+        var leftIndent = index
+
+        if index < count && verticalBorderChars.contains(chars[index]) {
+            leftBorder = chars[index]
+            leftBorderIndex = index
+            index += 1
+            let spacesStart = index
+            while index < count && chars[index] == " " {
+                index += 1
+            }
+            leftIndent = index - spacesStart
+        }
+
+        let contentStart = index
+
+        // Detect an optional trailing vertical TUI border on the right side of the row.
+        var end = count
+        while end > contentStart && chars[end - 1] == " " {
+            end -= 1
+        }
+
+        var rightBorder: Character?
+        var rightBorderIndex: Int?
+        if end > contentStart && verticalBorderChars.contains(chars[end - 1]) {
+            rightBorder = chars[end - 1]
+            rightBorderIndex = end - 1
+            end -= 1
+            while end > contentStart && chars[end - 1] == " " {
+                end -= 1
+            }
+        }
+
+        return RowLayout(
+            chars: chars,
+            leftBorder: leftBorder,
+            leftBorderIndex: leftBorderIndex,
+            leftIndent: leftIndent,
+            contentStart: contentStart,
+            contentEnd: end,
+            rightBorder: rightBorder,
+            rightBorderIndex: rightBorderIndex
+        )
+    }
+
+    private static func canLinkTUIContinuation(
+        previous: RowLayout,
+        next: RowLayout,
+        windowWidth: Int
+    ) -> Bool {
+        guard previous.hasContent, next.hasContent else {
+            return false
+        }
+
+        // 1. Consistent left frame: same optional left border at the same column and same left indent.
+        guard previous.leftBorder == next.leftBorder,
+              previous.leftBorderIndex == next.leftBorderIndex,
+              previous.leftIndent == next.leftIndent else {
+            return false
+        }
+
+        // 2. Previous row must run to the right wrap edge (either right box border or viewport edge).
+        let rightEdge: Int
+        let hasMatchedRightBorder = previous.rightBorder != nil
+            && previous.rightBorder == next.rightBorder
+            && previous.rightBorderIndex == next.rightBorderIndex
+
+        if hasMatchedRightBorder, let borderCol = previous.rightBorderIndex {
+            rightEdge = borderCol
+        } else {
+            rightEdge = max(previous.chars.count, windowWidth)
+            guard rightEdge >= minimumTUIWrapWidth else {
+                return false
+            }
+        }
+
+        let edgeTolerance = min(4, max(2, previous.leftIndent + 1))
+        let trailingGap = rightEdge - previous.contentEnd
+        guard trailingGap >= 0 && trailingGap <= edgeTolerance else {
+            return false
+        }
+
+        // 3. Previous row must end with an open URL-compatible character (never sentence punctuation
+        //    or hard delimiters like quotes/brackets). A trailing `?` only continues into a query
+        //    parameter token (`key=value`), not a new sentence after a question mark.
+        let prevLastChar = previous.chars[previous.contentEnd - 1]
+        guard !isHardDelimiter(prevLastChar),
+              !sentenceStopChars.contains(prevLastChar),
+              !verticalBorderChars.contains(prevLastChar) else {
+            return false
+        }
+        if prevLastChar == "?" {
+            var tokenEnd = next.contentStart
+            while tokenEnd < next.contentEnd && !isHardDelimiter(next.chars[tokenEnd]) {
+                tokenEnd += 1
+            }
+            let leadingToken = next.chars[next.contentStart..<tokenEnd]
+            guard leadingToken.contains("=") else {
+                return false
+            }
+        }
+
+        // 4. Next row must begin immediately at contentStart with valid URL continuation characters,
+        //    NOT a new URL scheme (`http://`/`https://`), bullet marker, or delimiter.
+        let nextFirstChar = next.chars[next.contentStart]
+        guard !isHardDelimiter(nextFirstChar),
+              !verticalBorderChars.contains(nextFirstChar),
+              !bulletLeadingChars.contains(nextFirstChar),
+              isValidURLContinuationStart(nextFirstChar) else {
+            return false
+        }
+
+        // Reject markdown/list bullets like `- item`, `* item`, `+ item`.
+        if (nextFirstChar == "-" || nextFirstChar == "*" || nextFirstChar == "+"),
+           next.contentStart + 1 < next.contentEnd,
+           next.chars[next.contentStart + 1].isWhitespace {
+            return false
+        }
+
+        // Do not join two separate stacked URLs.
+        if matchWebSchemePrefix(in: next.chars, at: next.contentStart) != nil {
+            return false
+        }
+
+        return true
+    }
+
+    private static func isValidURLContinuationStart(_ ch: Character) -> Bool {
+        guard ch.unicodeScalars.allSatisfy({ $0.value >= 0x21 && $0.value <= 0x7E }) else {
+            return false
+        }
+        switch ch {
+        case "\"", "'", "`", "<", ">", "{", "}", "|", "\\", "^", "[", "]":
+            return false
+        default:
+            return true
+        }
+    }
+
     // MARK: - Internal Extraction
 
     private static func isOSC8ParamsPrefix(_ prefix: Substring) -> Bool {
@@ -244,10 +511,10 @@ public enum WrappedURLDetector {
     }
 
     private static func detectURL(
-        inLogicalLine line: String,
+        inStitched stitched: [StitchedChar],
         tappedOffset: Int
     ) -> DetectedURLMatch? {
-        let characters = Array(line)
+        let characters = stitched.map(\.char)
         guard tappedOffset >= 0, tappedOffset < characters.count else {
             return nil
         }
@@ -272,10 +539,15 @@ public enum WrappedURLDetector {
 
             if tappedOffset >= candidateStart && tappedOffset < trimmedEnd {
                 if let url = URL(string: trimmedCandidate), isAllowedWebURL(url) {
+                    var contributedRows = Set<Int>()
+                    for pos in candidateStart..<trimmedEnd {
+                        contributedRows.insert(stitched[pos].row)
+                    }
                     return DetectedURLMatch(
                         url: url,
                         displayString: trimmedCandidate,
-                        source: .wrappedText
+                        source: .wrappedText,
+                        isMultiLine: contributedRows.count > 1
                     )
                 }
             }
@@ -319,7 +591,7 @@ public enum WrappedURLDetector {
             return true
         }
         switch ch {
-        case "\"", "'", "`", "<", ">":
+        case "\"", "'", "`", "<", ">", "│", "┃", "║", "┆", "┇", "┊", "┋":
             return true
         default:
             return false

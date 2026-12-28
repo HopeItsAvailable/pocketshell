@@ -565,6 +565,105 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         XCTAssertNotNil(errorHarness.waitUntilHeight { $0 <= 1 })
     }
 
+    func testMultiPhotoIntakeAndBatchProgressBannerHostingWithPartialFailure() async throws {
+        XCTAssertEqual(MediaIntakeSheet.maxPhotoSelectionCount, 10)
+
+        let secondImageGate = BannerUploadGate()
+        let attemptCounter = HostingAttemptCounter()
+        let batchTransport = ClosureMediaUploadTransport { _, remoteDir, filename, onProgress in
+            let index = await attemptCounter.next()
+            onProgress(0.6)
+            if index == 2 {
+                await secondImageGate.wait()
+            }
+            onProgress(1.0)
+            return "\(remoteDir)/\(filename)"
+        }
+
+        var injectedPaths: [String] = []
+        let coordinator = MediaUploadCoordinator(
+            transport: batchTransport,
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            onInjectTerminalPath: { injectedPaths.append($0) }
+        )
+
+        let intakeSheet = MediaIntakeSheet(
+            coordinator: coordinator,
+            clipboardProvider: StubClipboardProvider(hasImage: false, data: nil),
+            isCameraAvailable: false
+        )
+        let banner = UploadProgressBanner(coordinator: coordinator)
+        let bannerHarness = HostedViewHarness(
+            rootView: banner,
+            size: CGSize(width: 390, height: 160)
+        )
+        defer { bannerHarness.tearDown() }
+
+        let samplePNG = try makeTinyPNGData()
+        var dismissed = false
+        let batchTask = Task {
+            await intakeSheet.performPhotoBatchUpload(
+                [samplePNG, samplePNG, samplePNG],
+                onDismiss: { dismissed = true }
+            )
+        }
+
+        await waitUntil {
+            coordinator.batchProgress?.currentIndex == 2
+                && coordinator.batchProgress?.totalCount == 3
+                && coordinator.state.isUploading
+        }
+        XCTAssertTrue(dismissed)
+
+        let uploadingSummary = try XCTUnwrap(banner.accessibilitySummary)
+        XCTAssertTrue(uploadingSummary.contains("Uploading 2 of 3"))
+        let batchUploadingHeight = try XCTUnwrap(bannerHarness.waitUntilHeight { $0 > 35 })
+        XCTAssertGreaterThan(batchUploadingHeight, 35)
+
+        await secondImageGate.release()
+        await batchTask.value
+
+        XCTAssertEqual(banner.activeAccessibilityIdentifier, "media.upload.succeeded")
+        XCTAssertEqual(banner.accessibilitySummary, "3 images uploaded & paths inserted")
+        XCTAssertEqual(injectedPaths.count, 1)
+        let pathTokens = injectedPaths[0].split(separator: " ")
+        XCTAssertEqual(pathTokens.count, 3)
+        XCTAssertTrue(injectedPaths[0].hasSuffix(" "))
+
+        // Partial failure renders coral error banner while still injecting succeeded paths.
+        let partialCounter = HostingAttemptCounter()
+        let partialTransport = ClosureMediaUploadTransport { _, remoteDir, filename, onProgress in
+            let index = await partialCounter.next()
+            onProgress(0.5)
+            if index == 2 {
+                throw FailingHostingSFTPError.refused("Remote write denied")
+            }
+            onProgress(1.0)
+            return "\(remoteDir)/\(filename)"
+        }
+        var partialInjected: [String] = []
+        let partialCoordinator = MediaUploadCoordinator(
+            transport: partialTransport,
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            onInjectTerminalPath: { partialInjected.append($0) }
+        )
+        let partialBanner = UploadProgressBanner(coordinator: partialCoordinator)
+        let partialHarness = HostedViewHarness(
+            rootView: partialBanner,
+            size: CGSize(width: 390, height: 160)
+        )
+        defer { partialHarness.tearDown() }
+
+        await partialCoordinator.uploadImageBatch([samplePNG, samplePNG])
+        XCTAssertEqual(partialInjected.count, 1)
+        XCTAssertEqual(partialBanner.activeAccessibilityIdentifier, "media.upload.failed")
+        let partialSummary = try XCTUnwrap(partialBanner.accessibilitySummary)
+        XCTAssertTrue(partialSummary.contains("1 of 2"))
+        XCTAssertTrue(partialSummary.contains("Remote write denied"))
+        let partialImage = try XCTUnwrap(partialHarness.renderCGImage())
+        XCTAssertTrue(imageContainsAccent(partialImage, match: Self.isCoralAccent))
+    }
+
     // MARK: - Helpers
 
     private static func isMintAccent(r: Int, g: Int, b: Int) -> Bool {
@@ -692,5 +791,14 @@ private actor BannerUploadGate {
         for waiter in pending {
             waiter.resume()
         }
+    }
+}
+
+private actor HostingAttemptCounter {
+    private var count = 0
+
+    func next() -> Int {
+        count += 1
+        return count
     }
 }

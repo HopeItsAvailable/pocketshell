@@ -15,7 +15,7 @@ Personal sideloaded iOS 17+ SSH terminal app built with Swift 6, SwiftUI, [Swift
 - **On-Device Voice Control**:
   - Offline `SFSpeechRecognizer` (`requiresOnDeviceRecognition = true`) + `AVAudioEngine` via `AppleSpeechVoiceEngine`, `VoiceSessionStateMachine`, `VoiceCapsuleView` (`✕` cancel, coral live waveform, `✓` insert without Enter, mint `↵` insert + Enter `\r`), and single-tap hands-free `VoicePushToTalkButton` (tap once to speak, then tap `✓`, `↵`, or `✕` to finish).
 - **1-Tap SFTP Image Upload**:
-  - `MediaIntakeSheet` (Photo Library, Camera, and automatic Clipboard image detection) converts HEIC/PNG/JPEG to EXIF-preserving upright JPEG (stripping GPS/IPTC), streams over the active `CitadelSSHClient` SFTP channel with live progress and explicit coral error surfacing (`UploadProgressBanner`), applies optional Windows-to-WSL2 or tilde prefix rewrites (`RemotePathFormatter`), POSIX-escapes the remote path with trailing space, and injects it directly into the initiating tab's PTY.
+  - `MediaIntakeSheet` (multi-photo Photo Library selection up to 10 images at once, Camera, and automatic Clipboard image detection) converts HEIC/PNG/JPEG to EXIF-preserving upright JPEG (stripping GPS/IPTC), streams over the active `CitadelSSHClient` SFTP channel with live single or batch progress (`Uploading 2 of 3`) and explicit coral error surfacing (`UploadProgressBanner`), applies optional Windows-to-WSL2 or tilde prefix rewrites (`RemotePathFormatter`), POSIX-escapes all uploaded remote paths separated by spaces with a trailing space, and injects them directly into the initiating tab's PTY.
 
 ## Architecture
 
