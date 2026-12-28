@@ -2,6 +2,7 @@ import Foundation
 import PocketshellCore
 import PocketshellUI
 import PocketshellVoiceMedia
+import UIKit
 import XCTest
 @testable import Pocketshell
 
@@ -34,6 +35,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
             hostStore: hostStore,
             knownHostsStore: knownHosts,
             preferencesStore: preferences,
+            voiceAPIKeyStore: VoiceAPIKeyStore(backend: backend),
             transportFactory: { sessionID, _, challengeHandler in
                 let mock = MockAppTerminalTransport(onHostKeyChallenge: challengeHandler)
                 registry.bySession[sessionID] = mock
@@ -54,10 +56,10 @@ final class WorkspaceIntegrationTests: XCTestCase {
 
         let store = harness.store
         store.loadInitialHosts()
-        XCTAssertEqual(store.hosts.count, 3)
+        XCTAssertEqual(store.hosts.count, 2)
 
-        let hostA = store.hosts[0] // windows-20 (WSL2)
-        let hostB = store.hosts[2] // macbook-20
+        let hostA = store.hosts[0] // dev-box (Linux SSH)
+        let hostB = store.hosts[1] // workstation (Windows SSH)
 
         let sessionA = try XCTUnwrap(store.openSession(for: hostA))
         let connectedA = await waitUntil { sessionA.controller.state.isConnected }
@@ -121,7 +123,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
 
         let store = harness.store
         store.loadInitialHosts()
-        let session = try XCTUnwrap(store.openSession(for: store.hosts[2]))
+        let session = try XCTUnwrap(store.openSession(for: store.hosts[1]))
         let connected = await waitUntil { session.controller.state.isConnected }
         XCTAssertTrue(connected)
 
@@ -220,30 +222,30 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let store = harness.store
         store.loadInitialHosts()
 
-        // Host 1 is windows-20 (WinSSH) authenticating as Cisco with C:/Users/HaMik/ -> /mnt/c/Users/HaMik/ rewrite
+        // Host 1 is workstation (Windows SSH) with C:/Users/user/ -> /mnt/c/Users/user/ rewrite
         let winHost = store.hosts[1]
-        XCTAssertEqual(winHost.username, "Cisco")
-        XCTAssertEqual(winHost.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
+        XCTAssertEqual(winHost.username, "user")
+        XCTAssertEqual(winHost.remoteUploadDirectory, "C:/Users/user/.term-uploads")
         XCTAssertEqual(
             winHost.pathRewriteRule,
-            PathRewriteRule(sftpPrefix: "C:/Users/HaMik/", ptyPrefix: "/mnt/c/Users/HaMik/")
+            PathRewriteRule(sftpPrefix: "C:/Users/user/", ptyPrefix: "/mnt/c/Users/user/")
         )
-        let macHost = store.hosts[2]
+        let linuxHost = store.hosts[0]
 
         let winSession = try XCTUnwrap(store.openSession(for: winHost))
         let connectedWin = await waitUntil { winSession.controller.state.isConnected }
         XCTAssertTrue(connectedWin)
 
         let winTransport = try XCTUnwrap(harness.transportsBySession()[winSession.id])
-        winTransport.configureUpload(remotePathPrefix: "/C:/Users/HaMik/.term-uploads")
+        winTransport.configureUpload(remotePathPrefix: "/C:/Users/user/.term-uploads")
         winTransport.clearSentPayloads()
 
         // Open a second tab so winSession is NOT active, verifying upload still injects into winSession
-        let macSession = try XCTUnwrap(store.openSession(for: macHost))
-        let connectedMac = await waitUntil { macSession.controller.state.isConnected }
-        XCTAssertTrue(connectedMac)
-        let macTransport = try XCTUnwrap(harness.transportsBySession()[macSession.id])
-        macTransport.clearSentPayloads()
+        let linuxSession = try XCTUnwrap(store.openSession(for: linuxHost))
+        let connectedLinux = await waitUntil { linuxSession.controller.state.isConnected }
+        XCTAssertTrue(connectedLinux)
+        let linuxTransport = try XCTUnwrap(harness.transportsBySession()[linuxSession.id])
+        linuxTransport.clearSentPayloads()
 
         let pngData = makeTestPNGData()
         let fixedDate = Date(timeIntervalSince1970: 1_735_300_800) // 2024-12-27 12:00:00 UTC
@@ -254,28 +256,28 @@ final class WorkspaceIntegrationTests: XCTestCase {
             randomHex: { "ab12" }
         )
 
-        let expectedInjected = "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-ab12.jpg "
+        let expectedInjected = "/mnt/c/Users/user/.term-uploads/img-20241227-120000-ab12.jpg "
         XCTAssertEqual(winSession.uploadCoordinator.state, .succeeded(injectedPath: expectedInjected))
 
         let injectedOnWin = await waitUntil { winTransport.sentBytesConcatenated == expectedInjected }
         XCTAssertTrue(injectedOnWin)
-        XCTAssertEqual(macTransport.sentBytesConcatenated, "")
+        XCTAssertEqual(linuxTransport.sentBytesConcatenated, "")
 
-        // Verify tilde-prefixed rewrite rule (`~/.term-uploads/` -> `/mnt/c/Users/HaMik/.term-uploads/`)
-        var tildeHost = macHost
+        // Verify tilde-prefixed rewrite rule (`~/.term-uploads/` -> `/mnt/c/Users/user/.term-uploads/`)
+        var tildeHost = linuxHost
         tildeHost.id = UUID()
         tildeHost.name = "win-tilde"
         tildeHost.remoteUploadDirectory = "~/.term-uploads"
         tildeHost.pathRewriteRule = PathRewriteRule(
             sftpPrefix: "~/.term-uploads/",
-            ptyPrefix: "/mnt/c/Users/HaMik/.term-uploads/"
+            ptyPrefix: "/mnt/c/Users/user/.term-uploads/"
         )
         let tildeSession = try XCTUnwrap(store.openSession(for: tildeHost))
         let connectedTilde = await waitUntil { tildeSession.controller.state.isConnected }
         XCTAssertTrue(connectedTilde)
         let tildeTransport = try XCTUnwrap(harness.transportsBySession()[tildeSession.id])
         // Simulate SFTP realpath(".") expanding `~` to Windows home directory
-        tildeTransport.configureUpload(remotePathPrefix: "C:/Users/HaMik/.term-uploads")
+        tildeTransport.configureUpload(remotePathPrefix: "C:/Users/user/.term-uploads")
         tildeTransport.clearSentPayloads()
 
         await tildeSession.uploadCoordinator.uploadImageData(
@@ -284,7 +286,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
             randomHex: { "cd34" }
         )
 
-        let expectedTildeInjected = "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-cd34.jpg "
+        let expectedTildeInjected = "/mnt/c/Users/user/.term-uploads/img-20241227-120000-cd34.jpg "
         XCTAssertEqual(tildeSession.uploadCoordinator.state, .succeeded(injectedPath: expectedTildeInjected))
         let injectedTilde = await waitUntil { tildeTransport.sentBytesConcatenated == expectedTildeInjected }
         XCTAssertTrue(injectedTilde)
@@ -298,12 +300,12 @@ final class WorkspaceIntegrationTests: XCTestCase {
             randomHex: { batchHex.next() }
         )
         let expectedBatchInjected =
-            "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-aa01.jpg "
-            + "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-bb02.jpg "
+            "/mnt/c/Users/user/.term-uploads/img-20241227-120000-aa01.jpg "
+            + "/mnt/c/Users/user/.term-uploads/img-20241227-120000-bb02.jpg "
         XCTAssertEqual(winSession.uploadCoordinator.state, .succeeded(injectedPath: expectedBatchInjected))
         let injectedBatchOnWin = await waitUntil { winTransport.sentBytesConcatenated == expectedBatchInjected }
         XCTAssertTrue(injectedBatchOnWin)
-        XCTAssertEqual(macTransport.sentBytesConcatenated, "")
+        XCTAssertEqual(linuxTransport.sentBytesConcatenated, "")
 
         // Verify explicit non-silent error surfacing on SFTP failure
         tildeTransport.configureUpload(failure: MockUploadError.sftpFailed("SFTP subsystem disabled"))
@@ -325,7 +327,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
 
         let store = harness.store
         store.loadInitialHosts()
-        let session = try XCTUnwrap(store.openSession(for: store.hosts[2]))
+        let session = try XCTUnwrap(store.openSession(for: store.hosts[1]))
         let connected = await waitUntil { session.controller.state.isConnected }
         XCTAssertTrue(connected)
 
@@ -407,7 +409,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
 
         // Test FIFO host-key verification queue across two concurrent challenges
         let challenge1 = HostKeyChallenge(
-            hostname: "windows-20",
+            hostname: "dev-box.ts.net",
             port: 2222,
             algorithm: "ssh-ed25519",
             fingerprintSHA256: "SHA256:first",
@@ -415,7 +417,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
             kind: .unknownHost
         )
         let challenge2 = HostKeyChallenge(
-            hostname: "macbook-20",
+            hostname: "workstation.ts.net",
             port: 22,
             algorithm: "ssh-ed25519",
             fingerprintSHA256: "SHA256:second",
@@ -451,7 +453,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertNil(store.hostKeyPrompter.pendingChallenge)
 
         // Test foreground auto-reconnect after a dropped connection
-        let session = try XCTUnwrap(store.openSession(for: store.hosts[2]))
+        let session = try XCTUnwrap(store.openSession(for: store.hosts[1]))
         let connected = await waitUntil { session.controller.state.isConnected }
         XCTAssertTrue(connected)
 
@@ -514,7 +516,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let connectedA = await waitUntil { sessionA.controller.state.isConnected }
         XCTAssertTrue(connectedA)
 
-        let sessionB = try XCTUnwrap(store.openSession(for: store.hosts[2]))
+        let sessionB = try XCTUnwrap(store.openSession(for: store.hosts[1]))
         let connectedB = await waitUntil { sessionB.controller.state.isConnected }
         XCTAssertTrue(connectedB)
 
@@ -571,7 +573,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
             name: "lab-box",
             hostname: "lab-old.local",
             port: 22,
-            username: "cisco",
+            username: "devuser",
             authKind: .password,
             password: "secret"
         )
@@ -654,6 +656,87 @@ final class WorkspaceIntegrationTests: XCTestCase {
         store.handlePinchFontSizeChange(9.0)
         XCTAssertEqual(store.settings.fontSize, 10.0)
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 10.0)
+    }
+
+    @MainActor
+    func testKeyboardSingleTapReopensAfterVoiceDismissalAndSystemHideSync() async throws {
+        let harness = makeTestHarness()
+        defer { UserDefaults(suiteName: harness.defaultsSuite)?.removePersistentDomain(forName: harness.defaultsSuite) }
+
+        let store = harness.store
+        store.loadInitialHosts()
+        let session = try XCTUnwrap(store.openSession(for: store.hosts[0]))
+        let connected = await waitUntil { session.controller.state.isConnected }
+        XCTAssertTrue(connected)
+
+        // 1. Open keyboard via toggleKeyboard -> visible & focused
+        store.handleCommandDialAction(.toggleKeyboard)
+        XCTAssertTrue(store.isKeyboardVisible)
+        XCTAssertTrue(store.isExtraKeysVisible)
+        XCTAssertTrue(session.terminalBridge.isKeyboardFocused)
+
+        // 2. Opening Voice hides keyboard AND syncs isKeyboardVisible == false (even if isExtraKeysVisible stayed true)
+        store.toggleVoiceDictation()
+        let started = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(started)
+        XCTAssertFalse(store.isKeyboardVisible)
+        XCTAssertFalse(session.terminalBridge.isKeyboardFocused)
+
+        // 3. Cancel Voice -> tapping Keyboard button ONCE immediately reopens keyboard (no double-tap!)
+        store.voiceStateMachine.cancel()
+        store.handleCommandDialAction(.toggleKeyboard)
+        XCTAssertTrue(store.isKeyboardVisible)
+        XCTAssertTrue(store.isExtraKeysVisible)
+        XCTAssertTrue(session.terminalBridge.isKeyboardFocused)
+
+        // 4. System keyboard hide notification also syncs state so next single tap reopens immediately
+        store.handleSystemKeyboardVisibilityChange(false)
+        XCTAssertFalse(store.isKeyboardVisible)
+        store.handleCommandDialAction(.toggleKeyboard)
+        XCTAssertTrue(store.isKeyboardVisible)
+        XCTAssertTrue(session.terminalBridge.isKeyboardFocused)
+
+        // 5. Tapping Keyboard while visible hides it cleanly on 1 tap
+        store.handleCommandDialAction(.toggleKeyboard)
+        XCTAssertFalse(store.isKeyboardVisible)
+        XCTAssertFalse(store.isExtraKeysVisible)
+        XCTAssertFalse(session.terminalBridge.isKeyboardFocused)
+    }
+
+    @MainActor
+    func testCopySheetSelectModeWhisperKeychainAndBundledNerdFont() throws {
+        let harness = makeTestHarness()
+        defer { UserDefaults(suiteName: harness.defaultsSuite)?.removePersistentDomain(forName: harness.defaultsSuite) }
+
+        let store = harness.store
+        store.loadInitialHosts()
+        let session = try XCTUnwrap(store.openSession(for: store.hosts[0]))
+
+        // Select Mode toggles cleanly and exits when Copy Screen Sheet opens
+        store.handleCommandDialAction(.toggleSelectMode)
+        XCTAssertTrue(store.isSelectModeActive)
+
+        store.presentCopyScreenSheet()
+        XCTAssertFalse(store.isSelectModeActive)
+        XCTAssertEqual(store.copySheetPayload?.title, session.host.name)
+
+        // Whisper API key persists in Keychain (not UserDefaults) and clears cleanly
+        XCTAssertFalse(store.hasSavedWhisperAPIKey)
+        store.saveWhisperAPIKey("gsk_sample_key")
+        XCTAssertTrue(store.hasSavedWhisperAPIKey)
+        XCTAssertEqual(store.voiceAPIKeyStore.loadWhisperAPIKey(), "gsk_sample_key")
+        store.clearWhisperAPIKey()
+        XCTAssertFalse(store.hasSavedWhisperAPIKey)
+        XCTAssertNil(store.voiceAPIKeyStore.loadWhisperAPIKey())
+
+        // Verify bundled JetBrainsMono Nerd Font TTF is present in app bundle and loads via UIFont
+        let bundledFontURL = Bundle.main.url(
+            forResource: "JetBrainsMonoNerdFontMono-Regular",
+            withExtension: "ttf"
+        )
+        XCTAssertNotNil(bundledFontURL, "Bundled Nerd Font TTF must be copied into Pocketshell.app resources")
+        let loadedFont = UIFont(name: "JetBrainsMonoNFM-Regular", size: 14)
+        XCTAssertNotNil(loadedFont, "UIAppFonts must register JetBrainsMonoNFM-Regular for runtime loading")
     }
 }
 

@@ -3,9 +3,10 @@ import UIKit
 
 /// Dark obsidian host configuration sheet for creating or editing SSH host profiles.
 ///
-/// Includes quick-fill Tailscale presets (`windows-20 WSL2 :2222`, `windows-20 WinSSH :22`,
-/// `macbook-20 :22`), Ed25519 public key display with 1-tap Copy, startup command, remote SFTP
-/// upload directory, optional SFTP-to-PTY path rewrite prefixes, and a 5-dot theme swatch selector.
+/// Includes quick-fill starter presets (`dev-box Linux :22`, `workstation WSL2 :2222`,
+/// `workstation WinSSH :22`), Ed25519 public key display with 1-tap Copy, startup command,
+/// remote SFTP upload directory, optional SFTP-to-PTY path rewrite prefixes, and a 5-dot theme
+/// swatch selector.
 public struct HostEditorView: View {
     public let isEditing: Bool
     public let onGenerateEd25519Key: (() -> String)?
@@ -109,10 +110,10 @@ public struct HostEditorView: View {
 
     private var connectionSection: some View {
         Section {
-            labeledTextField("Display Name", placeholder: "windows-20 · fm", text: $draft.name)
+            labeledTextField("Display Name", placeholder: "dev-box (Linux SSH)", text: $draft.name)
             labeledTextField(
                 "Hostname / Tailscale",
-                placeholder: "windows-20",
+                placeholder: "your-tailscale-host.ts.net",
                 text: $draft.hostname,
                 monospaced: true
             )
@@ -139,7 +140,7 @@ public struct HostEditorView: View {
             .padding(.vertical, 2)
             .listRowBackground(ObsidianTheme.surface)
 
-            labeledTextField("Username", placeholder: "cisco", text: $draft.username, monospaced: true)
+            labeledTextField("Username", placeholder: "user", text: $draft.username, monospaced: true)
         } header: {
             sectionHeader("CONNECTION")
         }
@@ -309,7 +310,7 @@ public struct HostEditorView: View {
         Section {
             labeledTextField(
                 "Startup Command",
-                placeholder: "fm (or tmux attach || tmux)",
+                placeholder: "tmux attach || tmux",
                 text: $draft.startupCommand,
                 monospaced: true
             )
@@ -321,13 +322,13 @@ public struct HostEditorView: View {
             )
             labeledTextField(
                 "SFTP Rewrite Source Prefix (Optional)",
-                placeholder: "C:/Users/HaMik",
+                placeholder: "C:/Users/user",
                 text: $draft.sftpRewriteSourcePrefix,
                 monospaced: true
             )
             labeledTextField(
                 "SFTP Rewrite PTY Target Prefix (Optional)",
-                placeholder: "/mnt/c/Users/HaMik",
+                placeholder: "/mnt/c/Users/user",
                 text: $draft.sftpRewriteTargetPrefix,
                 monospaced: true
             )

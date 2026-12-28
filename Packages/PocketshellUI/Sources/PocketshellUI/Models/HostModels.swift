@@ -29,68 +29,68 @@ public enum HostAuthKind: String, CaseIterable, Identifiable, Equatable, Hashabl
     }
 }
 
-/// Quick-fill Tailscale host presets offered in the Host Editor.
+/// Quick-fill generic SSH host presets offered in the Host Editor.
 public enum HostPreset: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable {
-    case windows20WSL2
-    case windows20WinSSH
-    case macbook20
+    case linuxDevBox
+    case windowsWSL2
+    case windowsOpenSSH
 
     public var id: String { rawValue }
 
     public var title: String {
         switch self {
-        case .windows20WSL2:
-            return "windows-20 WSL2 :2222"
-        case .windows20WinSSH:
-            return "windows-20 WinSSH :22"
-        case .macbook20:
-            return "macbook-20 :22"
+        case .linuxDevBox:
+            return "dev-box Linux :22"
+        case .windowsWSL2:
+            return "workstation WSL2 :2222"
+        case .windowsOpenSSH:
+            return "workstation WinSSH :22"
         }
     }
 
     public func makeDraft(existingPublicKey: String? = nil) -> HostDraft {
         switch self {
-        case .windows20WSL2:
+        case .linuxDevBox:
             return HostDraft(
-                name: "windows-20 · fm",
-                hostname: "windows-20",
-                port: 2222,
-                username: "cisco",
+                name: "dev-box (Linux SSH)",
+                hostname: "your-tailscale-host.ts.net",
+                port: 22,
+                username: "user",
                 authKind: .generatedEd25519,
                 publicKey: existingPublicKey ?? "",
-                startupCommand: "fm",
-                remoteUploadDirectory: "/home/cisco/.term-uploads",
+                startupCommand: "tmux attach || tmux",
+                remoteUploadDirectory: "~/.term-uploads",
                 sftpRewriteSourcePrefix: "",
                 sftpRewriteTargetPrefix: "",
                 themeID: TerminalThemePreset.obsidianMint.id
             )
-        case .windows20WinSSH:
+        case .windowsWSL2:
             return HostDraft(
-                name: "windows-20 · WinSSH",
-                hostname: "windows-20",
-                port: 22,
-                username: "Cisco",
+                name: "workstation (WSL2)",
+                hostname: "your-workstation.ts.net",
+                port: 2222,
+                username: "user",
                 authKind: .generatedEd25519,
                 publicKey: existingPublicKey ?? "",
-                startupCommand: "fm",
-                remoteUploadDirectory: "C:/Users/HaMik/.term-uploads",
-                sftpRewriteSourcePrefix: "C:/Users/HaMik",
-                sftpRewriteTargetPrefix: "/mnt/c/Users/HaMik",
-                themeID: TerminalThemePreset.tokyoNight.id
-            )
-        case .macbook20:
-            return HostDraft(
-                name: "macbook-20",
-                hostname: "macbook-20",
-                port: 22,
-                username: "cisco",
-                authKind: .generatedEd25519,
-                publicKey: existingPublicKey ?? "",
-                startupCommand: "",
-                remoteUploadDirectory: "~/.term-uploads",
+                startupCommand: "tmux attach || tmux",
+                remoteUploadDirectory: "/home/user/.term-uploads",
                 sftpRewriteSourcePrefix: "",
                 sftpRewriteTargetPrefix: "",
                 themeID: TerminalThemePreset.dracula.id
+            )
+        case .windowsOpenSSH:
+            return HostDraft(
+                name: "workstation (Windows SSH)",
+                hostname: "your-workstation.ts.net",
+                port: 22,
+                username: "user",
+                authKind: .generatedEd25519,
+                publicKey: existingPublicKey ?? "",
+                startupCommand: "",
+                remoteUploadDirectory: "C:/Users/user/.term-uploads",
+                sftpRewriteSourcePrefix: "C:/Users/user",
+                sftpRewriteTargetPrefix: "/mnt/c/Users/user",
+                themeID: TerminalThemePreset.tokyoNight.id
             )
         }
     }

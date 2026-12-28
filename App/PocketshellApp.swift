@@ -15,14 +15,16 @@ struct PocketshellApp: App {
             self.workspaceStore = PocketshellWorkspaceStore(
                 hostStore: KeychainHostStore(backend: backend),
                 knownHostsStore: KeychainKnownHostsStore(backend: backend),
-                preferencesStore: AppPreferencesStore(userDefaults: testDefaults)
+                preferencesStore: AppPreferencesStore(userDefaults: testDefaults),
+                voiceAPIKeyStore: VoiceAPIKeyStore(backend: backend)
             )
         } else {
             let keychainBackend = SecurityKeychainBackend()
             self.workspaceStore = PocketshellWorkspaceStore(
                 hostStore: KeychainHostStore(backend: keychainBackend),
                 knownHostsStore: KeychainKnownHostsStore(backend: keychainBackend),
-                preferencesStore: AppPreferencesStore(userDefaults: .standard)
+                preferencesStore: AppPreferencesStore(userDefaults: .standard),
+                voiceAPIKeyStore: VoiceAPIKeyStore(backend: keychainBackend)
             )
         }
     }

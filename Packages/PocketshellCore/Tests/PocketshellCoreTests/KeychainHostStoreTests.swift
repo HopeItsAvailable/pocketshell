@@ -234,41 +234,40 @@ final class KeychainHostStoreTests: XCTestCase {
     }
 
     func testBuiltInHostPresetsAndIdempotentSeeding() throws {
-        let wsl2 = HostProfile.windows20WSL2Preset()
-        XCTAssertEqual(wsl2.hostname, "windows-20")
-        XCTAssertEqual(wsl2.port, 2222)
-        XCTAssertEqual(wsl2.username, "cisco")
-        XCTAssertEqual(wsl2.startupCommand, "fm")
-        XCTAssertEqual(wsl2.remoteUploadDirectory, "/home/cisco/.term-uploads")
-        XCTAssertNil(wsl2.pathRewriteRule)
+        let linux = HostProfile.linuxDevBoxPreset()
+        XCTAssertEqual(linux.name, "dev-box (Linux SSH)")
+        XCTAssertEqual(linux.hostname, "your-tailscale-host.ts.net")
+        XCTAssertEqual(linux.port, 22)
+        XCTAssertEqual(linux.username, "user")
+        XCTAssertEqual(linux.startupCommand, "tmux attach || tmux")
+        XCTAssertEqual(linux.remoteUploadDirectory, "~/.term-uploads")
+        XCTAssertNil(linux.pathRewriteRule)
 
-        let winSSH = HostProfile.windows20OpenSSHPreset()
-        XCTAssertEqual(winSSH.hostname, "windows-20")
-        XCTAssertEqual(winSSH.port, 22)
-        XCTAssertEqual(winSSH.username, "Cisco")
-        XCTAssertEqual(winSSH.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
+        let workstation = HostProfile.windowsWorkstationPreset()
+        XCTAssertEqual(workstation.name, "workstation (Windows SSH)")
+        XCTAssertEqual(workstation.hostname, "your-workstation.ts.net")
+        XCTAssertEqual(workstation.port, 22)
+        XCTAssertEqual(workstation.username, "user")
+        XCTAssertEqual(workstation.remoteUploadDirectory, "C:/Users/user/.term-uploads")
         XCTAssertEqual(
-            winSSH.pathRewriteRule,
-            PathRewriteRule(sftpPrefix: "C:/Users/HaMik/", ptyPrefix: "/mnt/c/Users/HaMik/")
+            workstation.pathRewriteRule,
+            PathRewriteRule(sftpPrefix: "C:/Users/user/", ptyPrefix: "/mnt/c/Users/user/")
         )
 
-        let macbook = HostProfile.macbook20Preset()
-        XCTAssertEqual(macbook.hostname, "macbook-20")
-        XCTAssertEqual(macbook.port, 22)
-
         let seededFirst = try store.seedDefaultPresetsIfEmpty()
-        XCTAssertEqual(seededFirst.count, 3)
+        XCTAssertEqual(seededFirst.count, 2)
 
         let seededSecond = try store.seedDefaultPresetsIfEmpty()
         XCTAssertEqual(seededSecond, seededFirst)
     }
 
-    func testFontPreferencesClampingAndPersistence() throws {
+    func testFontPreferencesClampingFamilyPersistenceAndTextUnwrapping() throws {
         let suiteName = "pocketshell.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), TerminalFontPreferences.defaultFontSize)
+        XCTAssertEqual(TerminalFontPreferences.loadFontFamily(from: defaults), .jetBrainsMonoNerd)
 
         TerminalFontPreferences.saveFontSize(4.0, to: defaults)
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), TerminalFontPreferences.minFontSize)
@@ -278,5 +277,19 @@ final class KeychainHostStoreTests: XCTestCase {
 
         TerminalFontPreferences.saveFontSize(16.5, to: defaults)
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 16.5)
+
+        TerminalFontPreferences.saveFontFamily(.sfMono, to: defaults)
+        XCTAssertEqual(TerminalFontPreferences.loadFontFamily(from: defaults), .sfMono)
+
+        let unwrapped = TerminalTextExtractor.unwrapLines([
+            TerminalTextExtractor.LineRow(text: "user@dev:~$ git status   ", isWrapped: false),
+            TerminalTextExtractor.LineRow(text: "https://example.com/very/long/", isWrapped: false),
+            TerminalTextExtractor.LineRow(text: "wrapped/path   ", isWrapped: true),
+            TerminalTextExtractor.LineRow(text: "                         ", isWrapped: false)
+        ])
+        XCTAssertEqual(
+            unwrapped,
+            "user@dev:~$ git status\nhttps://example.com/very/long/wrapped/path"
+        )
     }
 }

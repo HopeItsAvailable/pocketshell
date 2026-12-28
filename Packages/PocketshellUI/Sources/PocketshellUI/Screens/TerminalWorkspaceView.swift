@@ -18,6 +18,7 @@ public struct TerminalWorkspaceView<
     private let settings: PocketshellSettingsModel
     private let snippets: [QuickSnippetModel]
     private let isVoiceOverlayPresented: Bool
+    private let isSelectModeActive: Bool
 
     @Binding private var keyEncoder: QuickKeyEncoder
     @Binding private var drawerPanel: ExtraKeysDrawerPanel
@@ -34,6 +35,8 @@ public struct TerminalWorkspaceView<
     private let onCommandDialAction: (CommandDialAction) -> Void
     private let onVoiceTap: () -> Void
     private let onImageTap: () -> Void
+    private let onRequestCopyScreen: (() -> Void)?
+    private let onExitSelectMode: (() -> Void)?
     private let onInsertSnippet: (QuickSnippetModel, Bool) -> Void
     private let onAddSnippet: (QuickSnippetModel) -> Void
     private let onDeleteSnippet: (UUID) -> Void
@@ -43,7 +46,7 @@ public struct TerminalWorkspaceView<
     private let voiceOverlay: () -> VoiceOverlay
     private let uploadBanner: () -> UploadBanner
 
-    @State private var dialStateMachine = CommandDialStateMachine()
+    @State private var dialStateMachine: CommandDialStateMachine
     @State private var isReconnectBannerDismissed = false
 
     public init(
@@ -52,6 +55,7 @@ public struct TerminalWorkspaceView<
         settings: PocketshellSettingsModel = PocketshellSettingsModel(),
         snippets: [QuickSnippetModel] = QuickSnippetModel.defaults,
         isVoiceOverlayPresented: Bool = false,
+        isSelectModeActive: Bool = false,
         keyEncoder: Binding<QuickKeyEncoder>,
         drawerPanel: Binding<ExtraKeysDrawerPanel>,
         isExtraKeysVisible: Binding<Bool>,
@@ -66,6 +70,8 @@ public struct TerminalWorkspaceView<
         onCommandDialAction: @escaping (CommandDialAction) -> Void,
         onVoiceTap: @escaping () -> Void,
         onImageTap: @escaping () -> Void,
+        onRequestCopyScreen: (() -> Void)? = nil,
+        onExitSelectMode: (() -> Void)? = nil,
         onInsertSnippet: @escaping (QuickSnippetModel, Bool) -> Void,
         onAddSnippet: @escaping (QuickSnippetModel) -> Void,
         onDeleteSnippet: @escaping (UUID) -> Void,
@@ -79,6 +85,7 @@ public struct TerminalWorkspaceView<
         self.settings = settings
         self.snippets = snippets
         self.isVoiceOverlayPresented = isVoiceOverlayPresented
+        self.isSelectModeActive = isSelectModeActive
         self._keyEncoder = keyEncoder
         self._drawerPanel = drawerPanel
         self._isExtraKeysVisible = isExtraKeysVisible
@@ -93,6 +100,8 @@ public struct TerminalWorkspaceView<
         self.onCommandDialAction = onCommandDialAction
         self.onVoiceTap = onVoiceTap
         self.onImageTap = onImageTap
+        self.onRequestCopyScreen = onRequestCopyScreen
+        self.onExitSelectMode = onExitSelectMode
         self.onInsertSnippet = onInsertSnippet
         self.onAddSnippet = onAddSnippet
         self.onDeleteSnippet = onDeleteSnippet
@@ -100,6 +109,11 @@ public struct TerminalWorkspaceView<
         self.terminalCanvas = terminalCanvas
         self.voiceOverlay = voiceOverlay
         self.uploadBanner = uploadBanner
+        self._dialStateMachine = State(
+            initialValue: CommandDialStateMachine(
+                rootNodes: CommandDialNode.rootNodes(customSlot: settings.dialCustomSlot)
+            )
+        )
     }
 
     private var activeTab: SessionTabModel? {
@@ -131,6 +145,8 @@ public struct TerminalWorkspaceView<
             }
 
             // Main terminal viewport with Touch-and-Hold Arrow Trackpad & floating overlays.
+            // Overlays are anchored to top/bottom edges so the middle terminal canvas remains 100%
+            // unobstructed for scrolling even while Voice Dictation is active.
             ZStack {
                 terminalCanvas()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -138,28 +154,16 @@ public struct TerminalWorkspaceView<
                 HoldArrowTrackpadOverlay(
                     holdDuration: settings.trackpadHoldDurationSeconds,
                     stepPoints: settings.trackpadStepPoints,
-                    isEnabled: !dialStateMachine.isOpen && !isVoiceOverlayPresented,
+                    isEnabled: !dialStateMachine.isOpen && !isVoiceOverlayPresented && !isSelectModeActive,
+                    isArrowTrackpadEnabled: settings.holdArrowEnabled,
+                    zone: settings.holdArrowZone,
                     hapticsEnabled: settings.hapticsEnabled,
                     excludedTrailingWidth: TerminalScrollbarOverlay.touchStripWidth + 4,
                     onArrow: { direction in
                         onSendSequence(direction.ansiSequence)
-                    }
+                    },
+                    onCopyZoneLongPress: onRequestCopyScreen
                 )
-
-                VStack(spacing: 10) {
-                    uploadBanner()
-                        .padding(.horizontal, 14)
-                        .padding(.top, 10)
-
-                    Spacer()
-
-                    if isVoiceOverlayPresented {
-                        voiceOverlay()
-                            .padding(.horizontal, 16)
-                            .padding(.bottom, 16)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
 
                 if !isVoiceOverlayPresented {
                     CommandDialView(
@@ -167,6 +171,25 @@ public struct TerminalWorkspaceView<
                         hapticsEnabled: settings.hapticsEnabled,
                         onAction: handleDialAction
                     )
+                }
+            }
+            .overlay(alignment: .top) {
+                VStack(spacing: 8) {
+                    if isSelectModeActive {
+                        selectModeBanner
+                            .transition(.move(edge: .top).combined(with: .opacity))
+                    }
+                    uploadBanner()
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+            }
+            .overlay(alignment: .bottom) {
+                if isVoiceOverlayPresented {
+                    voiceOverlay()
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 16)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -180,6 +203,7 @@ public struct TerminalWorkspaceView<
                     onSendSequence: onSendSequence,
                     onVoiceTap: onVoiceTap,
                     onImageTap: onImageTap,
+                    onCopyScreenTap: onRequestCopyScreen,
                     onInsertSnippet: onInsertSnippet,
                     onAddSnippet: onAddSnippet,
                     onDeleteSnippet: onDeleteSnippet
@@ -189,6 +213,11 @@ public struct TerminalWorkspaceView<
         }
         .background(ObsidianTheme.background.ignoresSafeArea())
         .preferredColorScheme(.dark)
+        .onChange(of: settings.dialCustomSlot) { _, newSlot in
+            dialStateMachine = CommandDialStateMachine(
+                rootNodes: CommandDialNode.rootNodes(customSlot: newSlot)
+            )
+        }
         .onChange(of: activeStatus) { _, _ in
             isReconnectBannerDismissed = false
         }
@@ -347,6 +376,48 @@ public struct TerminalWorkspaceView<
         }
     }
 
+    // MARK: - Select Mode Banner
+
+    private var selectModeBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "selection.pin.in.out")
+                .font(.system(size: 13, weight: .bold))
+                .foregroundStyle(ObsidianTheme.mintAccent)
+
+            Text("Select Mode")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(ObsidianTheme.textPrimary)
+
+            Spacer()
+
+            if let onRequestCopyScreen {
+                Button("Copy Sheet") {
+                    onExitSelectMode?()
+                    onRequestCopyScreen()
+                }
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ObsidianTheme.textPrimary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 5)
+                .obsidianCard(cornerRadius: 8, fill: ObsidianTheme.elevatedSurface)
+                .buttonStyle(.plain)
+            }
+
+            Button("Done") {
+                onExitSelectMode?()
+            }
+            .font(.system(size: 12, weight: .bold))
+            .foregroundStyle(ObsidianTheme.background)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Capsule(style: .continuous).fill(ObsidianTheme.mintAccent))
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .obsidianGlassPill(isHighlighted: true)
+    }
+
     // MARK: - CommandDial Routing
 
     private func closeDialIfOpen() {
@@ -361,19 +432,14 @@ public struct TerminalWorkspaceView<
             onVoiceTap()
         case .uploadImage:
             onImageTap()
+        case .copyScreen:
+            onRequestCopyScreen?()
         case .openSnippets:
             withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
                 isExtraKeysVisible = true
                 drawerPanel = .snippets
             }
-        case .toggleKeyboard:
-            withAnimation(.spring(response: 0.24, dampingFraction: 0.86)) {
-                isExtraKeysVisible.toggle()
-                if !isExtraKeysVisible {
-                    drawerPanel = .collapsed
-                }
-            }
-        case .sendKey, .tmux, .pasteClipboard:
+        case .toggleKeyboard, .toggleSelectMode, .sendKey, .tmux, .pasteClipboard:
             break
         }
 

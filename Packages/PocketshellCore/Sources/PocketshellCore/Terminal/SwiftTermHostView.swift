@@ -1,9 +1,38 @@
 import Foundation
 
-/// Persisted terminal font-size preferences backed by `UserDefaults`.
+/// Supported monospace terminal font families.
+public enum TerminalFontFamily: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable, Codable {
+    case jetBrainsMonoNerd = "jetbrains_mono_nerd"
+    case sfMono = "sf_mono"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .jetBrainsMonoNerd:
+            return "JetBrainsMono Nerd Font"
+        case .sfMono:
+            return "SF Mono"
+        }
+    }
+
+    /// PostScript font name from the bundled TTF `name` table (`nid=6`), or `nil` for system SF Mono.
+    public var postScriptName: String? {
+        switch self {
+        case .jetBrainsMonoNerd:
+            return "JetBrainsMonoNFM-Regular"
+        case .sfMono:
+            return nil
+        }
+    }
+}
+
+/// Persisted terminal font-size and font-family preferences backed by `UserDefaults`.
 public enum TerminalFontPreferences {
     public static let userDefaultsKey = "pocketshell.terminal.fontSize"
+    public static let fontFamilyUserDefaultsKey = "pocketshell.terminal.fontFamily"
     public static let defaultFontSize: Double = 13.0
+    public static let defaultFontFamily: TerminalFontFamily = .jetBrainsMonoNerd
     public static let minFontSize: Double = 9.0
     public static let maxFontSize: Double = 32.0
 
@@ -22,6 +51,72 @@ public enum TerminalFontPreferences {
     public static func saveFontSize(_ size: Double, to userDefaults: UserDefaults = .standard) {
         userDefaults.set(clamp(size), forKey: userDefaultsKey)
     }
+
+    public static func loadFontFamily(from userDefaults: UserDefaults = .standard) -> TerminalFontFamily {
+        guard let raw = userDefaults.string(forKey: fontFamilyUserDefaultsKey),
+              let family = TerminalFontFamily(rawValue: raw) else {
+            return defaultFontFamily
+        }
+        return family
+    }
+
+    public static func saveFontFamily(_ family: TerminalFontFamily, to userDefaults: UserDefaults = .standard) {
+        userDefaults.set(family.rawValue, forKey: fontFamilyUserDefaultsKey)
+    }
+}
+
+/// Captured plain-text snapshot of the terminal viewport and recent scrollback for 1-finger copy.
+public struct TerminalTextSnapshot: Equatable, Sendable {
+    public let visibleText: String
+    public let scrollbackText: String
+
+    public init(visibleText: String, scrollbackText: String) {
+        self.visibleText = visibleText
+        self.scrollbackText = scrollbackText
+    }
+}
+
+/// Pure-Swift terminal buffer line unwrapper for native Copy Screen Sheet extraction.
+public enum TerminalTextExtractor {
+    public struct LineRow: Equatable, Sendable {
+        public let text: String
+        public let isWrapped: Bool
+
+        public init(text: String, isWrapped: Bool) {
+            self.text = text
+            self.isWrapped = isWrapped
+        }
+    }
+
+    /// Reconstructs logical lines by joining soft-wrapped rows (`isWrapped == true`) onto the
+    /// preceding line, trimming trailing padding spaces on each logical line, and dropping trailing
+    /// empty rows.
+    public static func unwrapLines(_ rows: [LineRow]) -> String {
+        guard !rows.isEmpty else { return "" }
+
+        var logicalLines: [String] = []
+        for row in rows {
+            if row.isWrapped, !logicalLines.isEmpty {
+                logicalLines[logicalLines.count - 1].append(row.text)
+            } else {
+                logicalLines.append(row.text)
+            }
+        }
+
+        var trimmedLines = logicalLines.map { line -> String in
+            var copy = line
+            while copy.last == " " || copy.last == "\0" {
+                copy.removeLast()
+            }
+            return copy
+        }
+
+        while trimmedLines.last?.isEmpty == true {
+            trimmedLines.removeLast()
+        }
+
+        return trimmedLines.joined(separator: "\n")
+    }
 }
 
 #if canImport(UIKit) && canImport(SwiftUI)
@@ -30,8 +125,25 @@ import SwiftTerm
 import SwiftUI
 import UIKit
 
-/// Imperative bridge allowing SwiftUI parents to feed PTY bytes, control focus, and synchronize
-/// scrolling & scrollbar state on `SwiftTerm.TerminalView`.
+public extension TerminalFontPreferences {
+    /// Resolves a `UIFont` for the requested terminal font family and point size, falling back
+    /// safely to `UIFont.monospacedSystemFont` if the bundled font is unavailable.
+    static func resolveUIFont(
+        family: TerminalFontFamily,
+        size: Double
+    ) -> UIFont {
+        let clamped = CGFloat(clamp(size))
+        if let psName = family.postScriptName,
+           let custom = UIFont(name: psName, size: clamped) {
+            return custom
+        }
+        return UIFont.monospacedSystemFont(ofSize: clamped, weight: .regular)
+    }
+}
+
+/// Imperative bridge allowing SwiftUI parents to feed PTY bytes, control focus, synchronize
+/// keyboard visibility, capture screen text, and synchronize scrolling & scrollbar state on
+/// `SwiftTerm.TerminalView`.
 @MainActor
 @Observable
 public final class TerminalViewBridge {
@@ -39,14 +151,27 @@ public final class TerminalViewBridge {
     internal var terminalView: PocketshellTerminalView?
     @ObservationIgnored
     private var pendingChunks: [Data] = []
+    @ObservationIgnored
+    private var currentFontFamily: TerminalFontFamily = TerminalFontPreferences.defaultFontFamily
 
     /// Live scroll metrics for rendering and scrubbing a finger-friendly scrollbar overlay.
     public private(set) var scrollState: TerminalScrollState = .idle
 
+    /// Synchronized keyboard visibility state kept accurate across responder transitions and
+    /// explicit `focusKeyboard()` / `dismissKeyboard()` calls.
+    public private(set) var isKeyboardVisible: Bool = false
+
+    /// Notified whenever `isKeyboardVisible` transitions.
+    @ObservationIgnored
+    public var onKeyboardVisibilityChange: (@MainActor (Bool) -> Void)?
+
     public init() {}
 
     public var isKeyboardFocused: Bool {
-        terminalView?.isFirstResponder == true
+        if let terminalView {
+            return terminalView.isFirstResponder
+        }
+        return isKeyboardVisible
     }
 
     public func feed(_ data: Data) {
@@ -65,23 +190,95 @@ public final class TerminalViewBridge {
     }
 
     public func focusKeyboard() {
-        _ = terminalView?.becomeFirstResponder()
+        if let terminalView {
+            _ = terminalView.becomeFirstResponder()
+        }
+        updateKeyboardVisibility(true)
     }
 
     public func dismissKeyboard() {
-        _ = terminalView?.resignFirstResponder()
+        if let terminalView {
+            _ = terminalView.resignFirstResponder()
+        }
+        updateKeyboardVisibility(false)
+    }
+
+    /// Synchronizes keyboard visibility from external UIKit keyboard notifications (e.g. system dismiss).
+    public func syncKeyboardVisibility(_ visible: Bool) {
+        updateKeyboardVisibility(visible)
+    }
+
+    public func setSelectionMode(_ enabled: Bool) {
+        terminalView?.setSelectionModeEnabled(enabled)
     }
 
     public func applyFontSize(_ size: Double) {
+        applyFont(family: currentFontFamily, size: size)
+    }
+
+    internal func syncFontFamily(_ family: TerminalFontFamily) {
+        currentFontFamily = family
+    }
+
+    public func applyFont(family: TerminalFontFamily, size: Double) {
+        currentFontFamily = family
         let clamped = TerminalFontPreferences.clamp(size)
         guard let terminalView else { return }
-        if abs(Double(terminalView.font.pointSize) - clamped) >= 0.01 {
-            terminalView.font = UIFont.monospacedSystemFont(
-                ofSize: CGFloat(clamped),
-                weight: .regular
-            )
+        let targetFont = TerminalFontPreferences.resolveUIFont(family: family, size: clamped)
+        if terminalView.font.fontName != targetFont.fontName
+            || abs(Double(terminalView.font.pointSize) - clamped) >= 0.01 {
+            terminalView.font = targetFont
             terminalView.scheduleScrollStatePublish()
         }
+    }
+
+    /// Captures unwrapped plain text of the visible viewport and recent scrollback for 1-finger copy.
+    public func captureTextSnapshot(maxScrollbackLines: Int = 300) -> TerminalTextSnapshot {
+        guard let terminal = terminalView?.getTerminal() else {
+            return TerminalTextSnapshot(visibleText: "", scrollbackText: "")
+        }
+
+        let totalCols = max(0, terminal.cols)
+        let visibleRowCount = max(0, terminal.rows)
+        let baseIndex = terminal.buffer.totalLinesTrimmed
+        let maxScan = SwiftTermHostView.scrollbackLines + visibleRowCount + 200
+
+        var allRows: [TerminalTextExtractor.LineRow] = []
+        var rowIndex = baseIndex
+        var scanned = 0
+        while scanned < maxScan, let bufferLine = terminal.getScrollInvariantLine(row: rowIndex) {
+            let colLimit = min(totalCols, bufferLine.count)
+            var lineText = ""
+            lineText.reserveCapacity(colLimit)
+            for col in 0..<colLimit {
+                let cell = bufferLine[col]
+                if cell.width == 0 { continue }
+                let ch = terminal.getCharacter(for: cell)
+                lineText.append(ch == "\0" ? " " : ch)
+            }
+            allRows.append(TerminalTextExtractor.LineRow(text: lineText, isWrapped: bufferLine.isWrapped))
+            rowIndex += 1
+            scanned += 1
+        }
+
+        let clampedScrollbackCount = max(visibleRowCount, maxScrollbackLines)
+        let scrollbackSlice = allRows.count > clampedScrollbackCount
+            ? Array(allRows.suffix(clampedScrollbackCount))
+            : allRows
+        let visibleSlice = allRows.count > visibleRowCount
+            ? Array(allRows.suffix(visibleRowCount))
+            : allRows
+
+        return TerminalTextSnapshot(
+            visibleText: TerminalTextExtractor.unwrapLines(visibleSlice),
+            scrollbackText: TerminalTextExtractor.unwrapLines(scrollbackSlice)
+        )
+    }
+
+    private func updateKeyboardVisibility(_ visible: Bool) {
+        guard isKeyboardVisible != visible else { return }
+        isKeyboardVisible = visible
+        onKeyboardVisibilityChange?(visible)
     }
 
     /// Scrubs normal scrollback to a normalized position in `0.0` (oldest top) ... `1.0` (live bottom).
@@ -120,10 +317,12 @@ public final class TerminalViewBridge {
 
     public func reset() {
         terminalView?.onScrollStateChange = nil
+        terminalView?.onFirstResponderChange = nil
         terminalView?.resignFirstResponder()
         pendingChunks.removeAll()
         terminalView = nil
         scrollState = .idle
+        updateKeyboardVisibility(false)
     }
 
     public func currentSize() -> TerminalSize {
@@ -142,6 +341,9 @@ public final class TerminalViewBridge {
         self.terminalView = view
         view.onScrollStateChange = { [weak self] state in
             self?.publishScrollState(state)
+        }
+        view.onFirstResponderChange = { [weak self] isFirstResponder in
+            self?.updateKeyboardVisibility(isFirstResponder)
         }
         if !pendingChunks.isEmpty {
             let queued = pendingChunks
@@ -166,12 +368,14 @@ public final class TerminalViewBridge {
 @MainActor
 internal final class PocketshellTerminalView: TerminalView {
     var onScrollStateChange: (@MainActor (TerminalScrollState) -> Void)?
+    var onFirstResponderChange: (@MainActor (Bool) -> Void)?
 
     private var isConfiguredForPocketshell = false
     private var isScrollPublishScheduled = false
     private var wheelAccumulator = TerminalWheelScrollAccumulator()
     internal private(set) var wheelScrollPanGesture: UIPanGestureRecognizer?
     private var wheelScrollDelegate: WheelScrollGestureDelegate?
+    private var builtInLongPressRecognizers: [UILongPressGestureRecognizer] = []
 
     override init(frame: CGRect, font: UIFont? = nil, options: TerminalOptions) {
         super.init(frame: frame, font: font, options: options)
@@ -181,6 +385,31 @@ internal final class PocketshellTerminalView: TerminalView {
     required init?(coder: NSCoder) {
         super.init(coder: coder)
         configurePocketshellInteraction()
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let didBecome = super.becomeFirstResponder()
+        if didBecome {
+            onFirstResponderChange?(true)
+        }
+        return didBecome
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let didResign = super.resignFirstResponder()
+        if didResign {
+            onFirstResponderChange?(false)
+        }
+        return didResign
+    }
+
+    func setSelectionModeEnabled(_ enabled: Bool) {
+        for recognizer in builtInLongPressRecognizers {
+            recognizer.isEnabled = enabled
+        }
+        if !enabled {
+            dismissAccidentalSelectionIfNeeded()
+        }
     }
 
     var currentScrollMode: TerminalScrollMode {
@@ -202,8 +431,9 @@ internal final class PocketshellTerminalView: TerminalView {
         // and triggers accidental Select/Copy/Paste during slow thumb scrolls) and any SwiftTerm
         // pan recognizers that hijack single-finger vertical scrolling.
         for recognizer in gestureRecognizers ?? [] {
-            if recognizer is UILongPressGestureRecognizer {
-                recognizer.isEnabled = false
+            if let longPress = recognizer as? UILongPressGestureRecognizer {
+                longPress.isEnabled = false
+                builtInLongPressRecognizers.append(longPress)
             } else if type(of: recognizer) == UIPanGestureRecognizer.self {
                 recognizer.isEnabled = false
             }
@@ -540,26 +770,25 @@ public struct SwiftTermHostView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> TerminalView {
         let fontSize = TerminalFontPreferences.loadFontSize(from: userDefaults)
+        let fontFamily = TerminalFontPreferences.loadFontFamily(from: userDefaults)
+        let resolvedFont = TerminalFontPreferences.resolveUIFont(family: fontFamily, size: fontSize)
         let terminalView: PocketshellTerminalView
         if let existingView = bridge.terminalView {
             if existingView.superview != nil {
                 existingView.removeFromSuperview()
             }
-            if abs(Double(existingView.font.pointSize) - fontSize) >= 0.01 {
-                existingView.font = UIFont.monospacedSystemFont(
-                    ofSize: CGFloat(fontSize),
-                    weight: .regular
-                )
+            if existingView.font.fontName != resolvedFont.fontName
+                || abs(Double(existingView.font.pointSize) - fontSize) >= 0.01 {
+                existingView.font = resolvedFont
             }
             terminalView = existingView
         } else {
-            let font = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
             let options = TerminalOptions(
                 termName: "xterm-256color",
                 scrollback: Self.scrollbackLines
             )
 
-            let newView = PocketshellTerminalView(frame: .zero, font: font, options: options)
+            let newView = PocketshellTerminalView(frame: .zero, font: resolvedFont, options: options)
             newView.allowMouseReporting = true
             newView.linkReporting = .none
             newView.keyboardAppearance = .dark
@@ -601,6 +830,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         terminalView.addGestureRecognizer(urlTapGesture)
         context.coordinator.urlTapGestureRecognizer = urlTapGesture
 
+        bridge.syncFontFamily(fontFamily)
         bridge.attach(terminalView)
         terminalView.setNeedsDisplay()
         return terminalView
@@ -702,9 +932,10 @@ public struct SwiftTermHostView: UIViewRepresentable {
                 let clamped = TerminalFontPreferences.clamp(scaled)
                 let rounded = (clamped * 2.0).rounded() / 2.0
                 if abs(Double(terminalView.font.pointSize) - rounded) >= 0.5 {
-                    terminalView.font = UIFont.monospacedSystemFont(
-                        ofSize: CGFloat(rounded),
-                        weight: .regular
+                    let family = TerminalFontPreferences.loadFontFamily(from: userDefaults)
+                    terminalView.font = TerminalFontPreferences.resolveUIFont(
+                        family: family,
+                        size: rounded
                     )
                     baseFontSize = CGFloat(rounded)
                 }
@@ -752,7 +983,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
                 return
             }
 
-            let contextRadius = 4
+            let contextRadius = 6
             var startRow = scrollInvariantTappedRow
             while let currentLine = terminal.getScrollInvariantLine(row: startRow),
                   currentLine.isWrapped,

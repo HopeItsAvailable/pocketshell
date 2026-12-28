@@ -220,12 +220,68 @@ public struct URLConfirmationPayload: Identifiable, Equatable, Hashable, Sendabl
     }
 }
 
+/// Selectable voice transcription backend exposed in `SettingsView`.
+public enum VoiceEngineOption: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable, Codable {
+    case appleOnDevice
+    case whisperAPI
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .appleOnDevice:
+            return "Apple On-Device"
+        case .whisperAPI:
+            return "OpenAI-Compatible Whisper API"
+        }
+    }
+}
+
+/// Selectable terminal font family exposed in `SettingsView`.
+public enum TerminalFontOption: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable, Codable {
+    case jetBrainsMonoNerd
+    case sfMono
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .jetBrainsMonoNerd:
+            return "JetBrainsMono Nerd Font"
+        case .sfMono:
+            return "SF Mono"
+        }
+    }
+
+    public var postScriptName: String? {
+        switch self {
+        case .jetBrainsMonoNerd:
+            return "JetBrainsMonoNFM-Regular"
+        case .sfMono:
+            return nil
+        }
+    }
+}
+
 /// User-configurable preferences exposed in `SettingsView`.
 public struct PocketshellSettingsModel: Equatable, Hashable, Sendable, Codable {
+    public static let defaultWhisperEndpointURL = "https://api.groq.com/openai/v1/audio/transcriptions"
+    public static let defaultWhisperModel = "whisper-large-v3-turbo"
+
     public var fontSize: Double
+    public var terminalFont: TerminalFontOption
+    public var dialCustomSlot: CommandDialCustomSlot
+    public var holdArrowEnabled: Bool
+    public var holdArrowZone: HoldArrowZone
     public var trackpadHoldMilliseconds: Int
     public var trackpadStepPoints: Double
     public var voiceAutoEnter: Bool
+    public var voiceAutoSendAfterPause: Bool
+    public var voiceAutoSendDelaySeconds: Double
+    public var voiceEngine: VoiceEngineOption
+    public var voiceCustomVocabulary: String
+    public var whisperEndpointURL: String
+    public var whisperModel: String
     public var jpegQuality: Double
     public var maxImageDimensionPx: Int
     public var autoReconnect: Bool
@@ -236,9 +292,19 @@ public struct PocketshellSettingsModel: Equatable, Hashable, Sendable, Codable {
 
     public init(
         fontSize: Double = 14.0,
+        terminalFont: TerminalFontOption = .jetBrainsMonoNerd,
+        dialCustomSlot: CommandDialCustomSlot = .copyScreen,
+        holdArrowEnabled: Bool = true,
+        holdArrowZone: HoldArrowZone = .rightHalf,
         trackpadHoldMilliseconds: Int = 250,
         trackpadStepPoints: Double = 28.0,
         voiceAutoEnter: Bool = false,
+        voiceAutoSendAfterPause: Bool = false,
+        voiceAutoSendDelaySeconds: Double = 2.5,
+        voiceEngine: VoiceEngineOption = .appleOnDevice,
+        voiceCustomVocabulary: String = "",
+        whisperEndpointURL: String = PocketshellSettingsModel.defaultWhisperEndpointURL,
+        whisperModel: String = PocketshellSettingsModel.defaultWhisperModel,
         jpegQuality: Double = 0.85,
         maxImageDimensionPx: Int = 2048,
         autoReconnect: Bool = true,
@@ -246,14 +312,51 @@ public struct PocketshellSettingsModel: Equatable, Hashable, Sendable, Codable {
         defaultThemeID: String = TerminalThemePreset.obsidianMint.id
     ) {
         self.fontSize = min(max(fontSize, 10.0), 24.0)
+        self.terminalFont = terminalFont
+        self.dialCustomSlot = dialCustomSlot
+        self.holdArrowEnabled = holdArrowEnabled
+        self.holdArrowZone = holdArrowZone
         self.trackpadHoldMilliseconds = min(max(trackpadHoldMilliseconds, 120), 600)
         self.trackpadStepPoints = min(max(trackpadStepPoints, 12.0), 60.0)
         self.voiceAutoEnter = voiceAutoEnter
+        self.voiceAutoSendAfterPause = voiceAutoSendAfterPause
+        self.voiceAutoSendDelaySeconds = min(max(voiceAutoSendDelaySeconds, 1.0), 8.0)
+        self.voiceEngine = voiceEngine
+        self.voiceCustomVocabulary = voiceCustomVocabulary
+        let trimmedEndpoint = whisperEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.whisperEndpointURL = trimmedEndpoint.isEmpty ? Self.defaultWhisperEndpointURL : trimmedEndpoint
+        let trimmedModel = whisperModel.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.whisperModel = trimmedModel.isEmpty ? Self.defaultWhisperModel : trimmedModel
         self.jpegQuality = min(max(jpegQuality, 0.40), 1.0)
         self.maxImageDimensionPx = max(512, maxImageDimensionPx)
         self.autoReconnect = autoReconnect
         self.hapticsEnabled = hapticsEnabled
         self.defaultThemeID = defaultThemeID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            fontSize: try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? 14.0,
+            terminalFont: try container.decodeIfPresent(TerminalFontOption.self, forKey: .terminalFont) ?? .jetBrainsMonoNerd,
+            dialCustomSlot: try container.decodeIfPresent(CommandDialCustomSlot.self, forKey: .dialCustomSlot) ?? .copyScreen,
+            holdArrowEnabled: try container.decodeIfPresent(Bool.self, forKey: .holdArrowEnabled) ?? true,
+            holdArrowZone: try container.decodeIfPresent(HoldArrowZone.self, forKey: .holdArrowZone) ?? .rightHalf,
+            trackpadHoldMilliseconds: try container.decodeIfPresent(Int.self, forKey: .trackpadHoldMilliseconds) ?? 250,
+            trackpadStepPoints: try container.decodeIfPresent(Double.self, forKey: .trackpadStepPoints) ?? 28.0,
+            voiceAutoEnter: try container.decodeIfPresent(Bool.self, forKey: .voiceAutoEnter) ?? false,
+            voiceAutoSendAfterPause: try container.decodeIfPresent(Bool.self, forKey: .voiceAutoSendAfterPause) ?? false,
+            voiceAutoSendDelaySeconds: try container.decodeIfPresent(Double.self, forKey: .voiceAutoSendDelaySeconds) ?? 2.5,
+            voiceEngine: try container.decodeIfPresent(VoiceEngineOption.self, forKey: .voiceEngine) ?? .appleOnDevice,
+            voiceCustomVocabulary: try container.decodeIfPresent(String.self, forKey: .voiceCustomVocabulary) ?? "",
+            whisperEndpointURL: try container.decodeIfPresent(String.self, forKey: .whisperEndpointURL) ?? Self.defaultWhisperEndpointURL,
+            whisperModel: try container.decodeIfPresent(String.self, forKey: .whisperModel) ?? Self.defaultWhisperModel,
+            jpegQuality: try container.decodeIfPresent(Double.self, forKey: .jpegQuality) ?? 0.85,
+            maxImageDimensionPx: try container.decodeIfPresent(Int.self, forKey: .maxImageDimensionPx) ?? 2048,
+            autoReconnect: try container.decodeIfPresent(Bool.self, forKey: .autoReconnect) ?? true,
+            hapticsEnabled: try container.decodeIfPresent(Bool.self, forKey: .hapticsEnabled) ?? true,
+            defaultThemeID: try container.decodeIfPresent(String.self, forKey: .defaultThemeID) ?? TerminalThemePreset.obsidianMint.id
+        )
     }
 
     public var trackpadHoldDurationSeconds: TimeInterval {

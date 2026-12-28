@@ -127,7 +127,7 @@ final class WrappedURLDetectorTests: XCTestCase {
     func testNonHTTPSchemesAreRejected() throws {
         let textRows = [
             TerminalRowSnapshot(
-                text: "ftp://files.example.com/a file:///etc/passwd javascript:alert(1) ssh://windows-20",
+                text: "ftp://files.example.com/a file:///etc/passwd javascript:alert(1) ssh://dev-box-01",
                 isWrappedFromPrevious: false
             )
         ]
@@ -268,7 +268,7 @@ final class WrappedURLDetectorTests: XCTestCase {
     // MARK: - TUI-Wrapped Non-Soft-Wrapped URL Reconstruction
 
     func testTUIWrappedTwoLineIndentedURLFrom46ColViewportTappedOnBothRows() {
-        let expected = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3"
+        let expected = "https://dev-box.tail-demo-101.ts.net:8443/session/00d428432944c9f3"
 
         // Case A: Exact live 46-column terminal rows padded with trailing spaces (as SwiftTerm emits).
         let paddedRows = [
@@ -277,7 +277,7 @@ final class WrappedURLDetectorTests: XCTestCase {
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
-                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                text: "  https://dev-box.tail-demo-101.ts.net:8443/se",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -304,7 +304,7 @@ final class WrappedURLDetectorTests: XCTestCase {
         // Case B: Unpadded trimmed rows matching the exact same 46-col screenshot layout.
         let unpaddedRows = [
             TerminalRowSnapshot(text: "  stays live at", isWrappedFromPrevious: false),
-            TerminalRowSnapshot(text: "  https://windows-20.tail41b962.ts.net:8443/se", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "  https://dev-box.tail-demo-101.ts.net:8443/se", isWrappedFromPrevious: false),
             TerminalRowSnapshot(text: "  ssion/00d428432944c9f3 whenever you're", isWrappedFromPrevious: false)
         ]
 
@@ -318,11 +318,11 @@ final class WrappedURLDetectorTests: XCTestCase {
     }
 
     func testTUIWrappedThreeLineIndentedAndBoxBorderedURLTappedOnAllRows() {
-        let expected = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3/artifacts/run-987654?tab=logs"
+        let expected = "https://dev-box.tail-demo-101.ts.net:8443/session/00d428432944c9f3/artifacts/run-987654?tab=logs"
 
         // 3-line indented TUI URL (all isWrappedFromPrevious = false).
         let indentedRows = [
-            TerminalRowSnapshot(text: "  https://windows-20.tail41b962.ts.net:8443/se", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "  https://dev-box.tail-demo-101.ts.net:8443/se", isWrappedFromPrevious: false),
             TerminalRowSnapshot(text: "  ssion/00d428432944c9f3/artifacts/run-987654?", isWrappedFromPrevious: false),
             TerminalRowSnapshot(text: "  tab=logs ready                              ", isWrappedFromPrevious: false)
         ]
@@ -335,7 +335,7 @@ final class WrappedURLDetectorTests: XCTestCase {
 
         // 3-line box-bordered TUI URL (`│  ...  │`).
         let boxedRows = [
-            TerminalRowSnapshot(text: "│  https://windows-20.tail41b962.ts.net:8443/se │", isWrappedFromPrevious: false),
+            TerminalRowSnapshot(text: "│  https://dev-box.tail-demo-101.ts.net:8443/se │", isWrappedFromPrevious: false),
             TerminalRowSnapshot(text: "│  ssion/00d428432944c9f3/artifacts/run-987654? │", isWrappedFromPrevious: false),
             TerminalRowSnapshot(text: "│  tab=logs                                     │", isWrappedFromPrevious: false)
         ]
@@ -371,7 +371,7 @@ final class WrappedURLDetectorTests: XCTestCase {
         // 2. URL runs to the edge but ends with sentence punctuation (`.`) -> MUST NOT join next line.
         let punctuatedEdgeRows = [
             TerminalRowSnapshot(
-                text: "  See https://windows-20.tail41b962.ts.net/ok.",
+                text: "  See https://dev-box.tail-demo-101.ts.net/ok.",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -380,32 +380,32 @@ final class WrappedURLDetectorTests: XCTestCase {
             )
         ]
         let punctuatedMatch = WrappedURLDetector.detectURL(in: punctuatedEdgeRows, tappedRow: 0, tappedColumn: 12)
-        XCTAssertEqual(punctuatedMatch?.url.absoluteString, "https://windows-20.tail41b962.ts.net/ok")
+        XCTAssertEqual(punctuatedMatch?.url.absoluteString, "https://dev-box.tail-demo-101.ts.net/ok")
         XCTAssertEqual(punctuatedMatch?.isMultiLine, false)
         XCTAssertNil(WrappedURLDetector.detectURL(in: punctuatedEdgeRows, tappedRow: 1, tappedColumn: 4))
 
         // 3. Two stacked separate URLs on consecutive indented rows -> MUST NOT join into one URL.
         let stackedURLRows = [
             TerminalRowSnapshot(
-                text: "  https://windows-20.tail41b962.ts.net:8443/aa",
+                text: "  https://dev-box.tail-demo-101.ts.net:8443/aa",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
-                text: "  https://windows-20.tail41b962.ts.net:8443/bb",
+                text: "  https://dev-box.tail-demo-101.ts.net:8443/bb",
                 isWrappedFromPrevious: false
             )
         ]
         let firstURL = WrappedURLDetector.detectURL(in: stackedURLRows, tappedRow: 0, tappedColumn: 10)
         let secondURL = WrappedURLDetector.detectURL(in: stackedURLRows, tappedRow: 1, tappedColumn: 10)
-        XCTAssertEqual(firstURL?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/aa")
+        XCTAssertEqual(firstURL?.url.absoluteString, "https://dev-box.tail-demo-101.ts.net:8443/aa")
         XCTAssertEqual(firstURL?.isMultiLine, false)
-        XCTAssertEqual(secondURL?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/bb")
+        XCTAssertEqual(secondURL?.url.absoluteString, "https://dev-box.tail-demo-101.ts.net:8443/bb")
         XCTAssertEqual(secondURL?.isMultiLine, false)
 
         // 4. Mismatched left indent -> MUST NOT join.
         let mismatchedIndentRows = [
             TerminalRowSnapshot(
-                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                text: "  https://dev-box.tail-demo-101.ts.net:8443/se",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -414,14 +414,14 @@ final class WrappedURLDetectorTests: XCTestCase {
             )
         ]
         let mismatch = WrappedURLDetector.detectURL(in: mismatchedIndentRows, tappedRow: 0, tappedColumn: 10)
-        XCTAssertEqual(mismatch?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/se")
+        XCTAssertEqual(mismatch?.url.absoluteString, "https://dev-box.tail-demo-101.ts.net:8443/se")
         XCTAssertEqual(mismatch?.isMultiLine, false)
         XCTAssertNil(WrappedURLDetector.detectURL(in: mismatchedIndentRows, tappedRow: 1, tappedColumn: 6))
 
         // 5. Bullet item on next row -> MUST NOT join.
         let bulletNextRows = [
             TerminalRowSnapshot(
-                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                text: "  https://dev-box.tail-demo-101.ts.net:8443/se",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -430,16 +430,16 @@ final class WrappedURLDetectorTests: XCTestCase {
             )
         ]
         let bulletMatch = WrappedURLDetector.detectURL(in: bulletNextRows, tappedRow: 0, tappedColumn: 10)
-        XCTAssertEqual(bulletMatch?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/se")
+        XCTAssertEqual(bulletMatch?.url.absoluteString, "https://dev-box.tail-demo-101.ts.net:8443/se")
         XCTAssertEqual(bulletMatch?.isMultiLine, false)
         XCTAssertNil(WrappedURLDetector.detectURL(in: bulletNextRows, tappedRow: 1, tappedColumn: 5))
     }
 
     func testSplitPaneTUIWrappedURLStaysScopedToTappedPane() {
-        let expectedRight = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3"
+        let expectedRight = "https://dev-box.tail-demo-101.ts.net:8443/session/00d428432944c9f3"
         let rightPaneRows = [
             TerminalRowSnapshot(
-                text: "  agent-1 │ https://windows-20.tail41b962.ts.net:8443/ses",
+                text: "  agent-1 │ https://dev-box.tail-demo-101.ts.net:8443/ses",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -460,10 +460,10 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertNil(WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 1, tappedColumn: 4))
         XCTAssertNil(WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 0, tappedColumn: 10))
 
-        let expectedLeft = "https://windows-20.tail41b962.ts.net/session/abc123"
+        let expectedLeft = "https://dev-box.tail-demo-101.ts.net/session/abc123"
         let leftPaneRows = [
             TerminalRowSnapshot(
-                text: "https://windows-20.tail41b962.ts.net/se│ right pane      ",
+                text: "https://dev-box.tail-demo-101.ts.net/se│ right pane      ",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -482,10 +482,10 @@ final class WrappedURLDetectorTests: XCTestCase {
 
         XCTAssertNil(WrappedURLDetector.detectURL(in: leftPaneRows, tappedRow: 0, tappedColumn: 44))
 
-        let expectedMiddle = "https://windows-20.tail41b962.ts.net/session/middle99"
+        let expectedMiddle = "https://dev-box.tail-demo-101.ts.net/session/middle99"
         let threePaneRows = [
             TerminalRowSnapshot(
-                text: "left │ https://windows-20.tail41b962.ts.net/se │ right",
+                text: "left │ https://dev-box.tail-demo-101.ts.net/se │ right",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -504,7 +504,7 @@ final class WrappedURLDetectorTests: XCTestCase {
 
         let splitBelowRows = [
             TerminalRowSnapshot(
-                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                text: "  https://dev-box.tail-demo-101.ts.net:8443/se",
                 isWrappedFromPrevious: false
             ),
             TerminalRowSnapshot(
@@ -513,12 +513,12 @@ final class WrappedURLDetectorTests: XCTestCase {
             )
         ]
         let noCrossStitch = WrappedURLDetector.detectURL(in: splitBelowRows, tappedRow: 0, tappedColumn: 12)
-        XCTAssertEqual(noCrossStitch?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/se")
+        XCTAssertEqual(noCrossStitch?.url.absoluteString, "https://dev-box.tail-demo-101.ts.net:8443/se")
         XCTAssertEqual(noCrossStitch?.isMultiLine, false)
     }
 
     func testWideCharactersPreserveVisualColumnAlignmentInTUIWrapAndMultiLineOSC8() throws {
-        let row0Text = "│ 🔗 https://windows-20.tail41b962.ts.net/se │"
+        let row0Text = "│ 🔗 https://dev-box.tail-demo-101.ts.net/se │"
         let row0Widths = row0Text.map { $0 == "🔗" ? 2 : 1 }
         let row1Text = "│ ssion/00d428432944c9f3                     │"
         let row1Widths = Array(repeating: 1, count: row1Text.count)
@@ -536,7 +536,7 @@ final class WrappedURLDetectorTests: XCTestCase {
             )
         ]
 
-        let expected = "https://windows-20.tail41b962.ts.net/session/00d428432944c9f3"
+        let expected = "https://dev-box.tail-demo-101.ts.net/session/00d428432944c9f3"
         let tapRow0 = WrappedURLDetector.detectURL(in: boxedWideRows, tappedRow: 0, tappedColumn: 12)
         XCTAssertEqual(tapRow0?.url.absoluteString, expected)
         XCTAssertEqual(tapRow0?.isMultiLine, true)
@@ -545,7 +545,7 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(tapRow1?.url.absoluteString, expected)
         XCTAssertEqual(tapRow1?.isMultiLine, true)
 
-        let splitRow0Text = "  🤖 bot │ https://windows-20.tail41b962.ts.net:8443/ses"
+        let splitRow0Text = "  🤖 bot │ https://dev-box.tail-demo-101.ts.net:8443/ses"
         let splitRow0Widths = splitRow0Text.map { $0 == "🤖" ? 2 : 1 }
         let splitRow1Text = "  agent2 │ sion/00d428432944c9f3                        "
         let splitRow1Widths = Array(repeating: 1, count: splitRow1Text.count)
@@ -562,7 +562,7 @@ final class WrappedURLDetectorTests: XCTestCase {
                 columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: splitRow1Widths)
             )
         ]
-        let expectedSplit = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3"
+        let expectedSplit = "https://dev-box.tail-demo-101.ts.net:8443/session/00d428432944c9f3"
         XCTAssertEqual(
             WrappedURLDetector.detectURL(in: wideSplitRows, tappedRow: 0, tappedColumn: 20)?.url.absoluteString,
             expectedSplit
@@ -630,5 +630,117 @@ final class WrappedURLDetectorTests: XCTestCase {
             WrappedURLDetector.detectURL(in: softWrappedAfterPipe, tappedRow: 1, tappedColumn: 4)?.url.absoluteString,
             expected
         )
+    }
+
+    // MARK: - Issue #6: Indented Prose-Margin & List-Wrapped TUI URL Regression Tests
+
+    func testAgyIndentedBulletProseMarginWrappedURLReconstructsAcrossAllRows() {
+        let expected = "https://github.com/HopeItsAvailable/pocketshell/blob/main/Packages/PocketshellCore/Sources/PocketshellCore/Terminal/WrappedURLDetector.swift"
+
+        // Reproduces real `agy` markdown bullet output on a 58-col viewport with 10-12 col right prose margin
+        // and hanging bullet indent (`  - ` -> `    `).
+        let agyRows = [
+            TerminalRowSnapshot(
+                text: "  - https://github.com/HopeItsAvailable/pocketsh          ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "    ell/blob/main/Packages/PocketshellCore/Sou            ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "    rces/PocketshellCore/Terminal/WrappedURLDe            ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "    tector.swift                                          ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        for (row, col) in [(0, 12), (1, 10), (2, 14), (3, 8)] {
+            let match = WrappedURLDetector.detectURL(in: agyRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping agy row \(row)")
+            XCTAssertEqual(match?.source, .wrappedText)
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+    }
+
+    func testAgyNumberedListAndWideProseMarginWrapWithNegativeSafetyChecks() {
+        let expected = "https://github.com/HopeItsAvailable/pocketshell/blob/main/README.md"
+
+        // Numbered list item with hanging indent (2 -> 5) and 9-col right prose margin.
+        let numberedRows = [
+            TerminalRowSnapshot(
+                text: "  1. https://github.com/HopeItsAvailable/pocketsh         ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "     ell/blob/main/README.md for setup details            ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: numberedRows, tappedRow: 0, tappedColumn: 15)?.url.absoluteString,
+            expected
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: numberedRows, tappedRow: 1, tappedColumn: 8)?.url.absoluteString,
+            expected
+        )
+        XCTAssertNil(WrappedURLDetector.detectURL(in: numberedRows, tappedRow: 1, tappedColumn: 32))
+
+        // Negative 1: Split pane with wide prose margin inside right pane must stay isolated from left pane.
+        let splitProseRows = [
+            TerminalRowSnapshot(
+                text: "  left-pane │ - https://github.com/HopeItsAvailable/pocketsh        ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  other-row │   ell/blob/main/README.md                             ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: splitProseRows, tappedRow: 0, tappedColumn: 24)?.url.absoluteString,
+            expected
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: splitProseRows, tappedRow: 1, tappedColumn: 18)?.url.absoluteString,
+            expected
+        )
+        XCTAssertNil(WrappedURLDetector.detectURL(in: splitProseRows, tappedRow: 0, tappedColumn: 4))
+
+        // Negative 2: Complete URL followed by unrelated English prose on next line with wide margin must NOT splice.
+        let unrelatedProseRows = [
+            TerminalRowSnapshot(
+                text: "  https://example.com/docs/getting-started              ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  whenever you are ready to continue                    ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let standalone = WrappedURLDetector.detectURL(in: unrelatedProseRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(standalone?.url.absoluteString, "https://example.com/docs/getting-started")
+        XCTAssertEqual(standalone?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: unrelatedProseRows, tappedRow: 1, tappedColumn: 6))
+
+        // Negative 3: Next numbered list item after a wrapped URL must NOT splice.
+        let nextListItemRows = [
+            TerminalRowSnapshot(
+                text: "  1. https://github.com/HopeItsAvailable/pocketshell    ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  2. second-item-description                            ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let listItem1 = WrappedURLDetector.detectURL(in: nextListItemRows, tappedRow: 0, tappedColumn: 14)
+        XCTAssertEqual(listItem1?.url.absoluteString, "https://github.com/HopeItsAvailable/pocketshell")
+        XCTAssertEqual(listItem1?.isMultiLine, false)
     }
 }

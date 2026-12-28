@@ -12,16 +12,16 @@ final class HostAndThemeAdapterTests: XCTestCase {
         let keyPair = try hostStore.generateEd25519KeyPair(keyID: "k-winssh", comment: "pocketshell")
 
         let profile = HostProfile(
-            name: "windows-20 (WinSSH)",
-            hostname: "windows-20",
+            name: "workstation (Windows SSH)",
+            hostname: "workstation.ts.net",
             port: 22,
-            username: "Cisco",
+            username: "devuser",
             authMethod: .generatedEd25519(keyID: "k-winssh"),
-            startupCommand: "fm",
-            remoteUploadDirectory: "C:/Users/HaMik/.term-uploads",
+            startupCommand: "tmux attach || tmux",
+            remoteUploadDirectory: "C:/Users/alice/.term-uploads",
             pathRewriteRule: PathRewriteRule(
-                sftpPrefix: "C:/Users/HaMik/",
-                ptyPrefix: "/mnt/c/Users/HaMik/"
+                sftpPrefix: "C:/Users/alice/",
+                ptyPrefix: "/mnt/c/Users/alice/"
             ),
             themeID: TerminalThemePreset.tokyoNight.id,
             autoReconnect: true
@@ -29,15 +29,15 @@ final class HostAndThemeAdapterTests: XCTestCase {
 
         let card = HostProfileAdapter.toCardModel(profile, hostStore: hostStore)
         XCTAssertEqual(card.id, profile.id)
-        XCTAssertEqual(card.name, "windows-20 (WinSSH)")
-        XCTAssertEqual(card.hostname, "windows-20")
+        XCTAssertEqual(card.name, "workstation (Windows SSH)")
+        XCTAssertEqual(card.hostname, "workstation.ts.net")
         XCTAssertEqual(card.port, 22)
-        XCTAssertEqual(card.username, "Cisco")
+        XCTAssertEqual(card.username, "devuser")
         XCTAssertEqual(card.authKind, .generatedEd25519)
-        XCTAssertEqual(card.startupCommand, "fm")
-        XCTAssertEqual(card.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
-        XCTAssertEqual(card.sftpRewriteSourcePrefix, "C:/Users/HaMik/")
-        XCTAssertEqual(card.sftpRewriteTargetPrefix, "/mnt/c/Users/HaMik/")
+        XCTAssertEqual(card.startupCommand, "tmux attach || tmux")
+        XCTAssertEqual(card.remoteUploadDirectory, "C:/Users/alice/.term-uploads")
+        XCTAssertEqual(card.sftpRewriteSourcePrefix, "C:/Users/alice/")
+        XCTAssertEqual(card.sftpRewriteTargetPrefix, "/mnt/c/Users/alice/")
         XCTAssertEqual(card.themeID, TerminalThemePreset.tokyoNight.id)
         XCTAssertEqual(card.publicKey, keyPair.openSSHPublicKey)
 
@@ -59,7 +59,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
         XCTAssertEqual(updated.themeID, TerminalThemePreset.dracula.id)
         XCTAssertEqual(
             updated.pathRewriteRule,
-            PathRewriteRule(sftpPrefix: "C:/Users/HaMik/", ptyPrefix: "/mnt/c/Users/HaMik/")
+            PathRewriteRule(sftpPrefix: "C:/Users/alice/", ptyPrefix: "/mnt/c/Users/alice/")
         )
     }
 
@@ -68,10 +68,10 @@ final class HostAndThemeAdapterTests: XCTestCase {
         let hostStore = KeychainHostStore(backend: backend)
 
         let draft = HostDraft(
-            name: "macbook-20",
-            hostname: "macbook-20",
+            name: "dev-box",
+            hostname: "dev-box.ts.net",
             port: 22,
-            username: "cisco",
+            username: "devuser",
             authKind: .password,
             password: "initial-secret",
             remoteUploadDirectory: "~/.term-uploads",
@@ -94,7 +94,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
 
         // Editing with blank password preserves existing secretID
         var editDraft = HostProfileAdapter.toCardModel(created, hostStore: hostStore).toDraft()
-        editDraft.name = "macbook-20-renamed"
+        editDraft.name = "dev-box-renamed"
         editDraft.password = ""
         let (edited, editSuperseded) = try HostProfileAdapter.makeProfile(
             from: editDraft,
@@ -139,7 +139,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
     }
 
     func testURLConfirmationAdapterMapsWrappedAndOSC8AndRejectsNonWebSchemes() throws {
-        let wrappedURL = try XCTUnwrap(URL(string: "https://github.com/cisco/pocketshell/pull/42?tab=checks"))
+        let wrappedURL = try XCTUnwrap(URL(string: "https://github.com/example/pocketshell/pull/42?tab=checks"))
         let wrappedMatch = DetectedURLMatch(
             url: wrappedURL,
             displayString: wrappedURL.absoluteString,
@@ -186,13 +186,24 @@ final class HostAndThemeAdapterTests: XCTestCase {
 
         var settings = prefs.loadSettings()
         settings.fontSize = 18.0
+        settings.terminalFont = .sfMono
+        settings.dialCustomSlot = .arrowPad
+        settings.holdArrowEnabled = true
+        settings.holdArrowZone = .leftHalf
         settings.voiceAutoEnter = true
+        settings.voiceAutoSendAfterPause = true
+        settings.voiceAutoSendDelaySeconds = 3.5
+        settings.voiceEngine = .whisperAPI
+        settings.voiceCustomVocabulary = "kubectl, tailnet"
+        settings.whisperEndpointURL = "http://localhost:8000/v1/audio/transcriptions"
+        settings.whisperModel = "whisper-large-v3-turbo"
         settings.jpegQuality = 0.75
         settings.maxImageDimensionPx = 1536
         settings.defaultThemeID = TerminalThemePreset.dracula.id
         prefs.saveSettings(settings)
 
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 18.0)
+        XCTAssertEqual(TerminalFontPreferences.loadFontFamily(from: defaults), .sfMono)
 
         let reloadedSettings = prefs.loadSettings()
         XCTAssertEqual(reloadedSettings, settings)
@@ -220,19 +231,19 @@ final class HostAndThemeAdapterTests: XCTestCase {
             ptyPrefix: "/mnt/c/other/"
         )
         let preserved = TerminalTabSession.resolveUploadPathForFormatting(
-            remoteSFTPPath: "C:/Users/HaMik/.term-uploads/img.jpg",
+            remoteSFTPPath: "C:/Users/alice/.term-uploads/img.jpg",
             requestedDirectory: "~/.term-uploads",
             filename: "img.jpg",
             pathRewrite: nonMatchingRule
         )
-        XCTAssertEqual(preserved, "C:/Users/HaMik/.term-uploads/img.jpg")
+        XCTAssertEqual(preserved, "C:/Users/alice/.term-uploads/img.jpg")
 
         let matchingRule = PathRewriteConfig(
             sftpPrefix: "~/.term-uploads/",
-            ptyPrefix: "/mnt/c/Users/HaMik/.term-uploads/"
+            ptyPrefix: "/mnt/c/Users/alice/.term-uploads/"
         )
         let rewrittenCandidate = TerminalTabSession.resolveUploadPathForFormatting(
-            remoteSFTPPath: "C:/Users/HaMik/.term-uploads/img.jpg",
+            remoteSFTPPath: "C:/Users/alice/.term-uploads/img.jpg",
             requestedDirectory: "~/.term-uploads",
             filename: "img.jpg",
             pathRewrite: matchingRule

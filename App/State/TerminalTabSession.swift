@@ -83,7 +83,7 @@ final class TerminalTabSession: Identifiable {
 
     /// Resolves the best remote path string to feed into `RemotePathFormatter.formatForTerminal`.
     /// Handles standard POSIX paths, Windows drive paths (`C:/...` and `/C:/...`), and
-    /// tilde-prefixed rewrite rules (e.g., `~/.term-uploads/` -> `/mnt/c/Users/HaMik/.term-uploads/`).
+    /// tilde-prefixed rewrite rules (e.g., `~/.term-uploads/` -> `/mnt/c/Users/user/.term-uploads/`).
     nonisolated static func resolveUploadPathForFormatting(
         remoteSFTPPath: String,
         requestedDirectory: String,

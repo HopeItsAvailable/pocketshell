@@ -365,19 +365,19 @@ final class SessionLifecycleTests: XCTestCase {
     func testConnectInjectsStartupCommand() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.windows20WSL2Preset()
+        let profile = HostProfile.linuxDevBoxPreset()
 
         try await controller.connect(to: profile, initialSize: TerminalSize(cols: 100, rows: 32))
 
         XCTAssertEqual(controller.state, .connected)
         XCTAssertEqual(transport.connectCount, 1)
-        XCTAssertEqual(transport.sentStrings, ["fm\r"])
+        XCTAssertEqual(transport.sentStrings, ["tmux attach || tmux\r"])
     }
 
     func testDisconnectTransitionsStateToDisconnectedAndClearsActiveProfile() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.macbook20Preset()
+        let profile = HostProfile.windowsWorkstationPreset()
 
         try await controller.connect(to: profile)
         XCTAssertEqual(controller.state, .connected)
@@ -397,7 +397,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testForegroundReturnTriggersAutoReconnectWhenDropped() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        var profile = HostProfile.windows20WSL2Preset()
+        var profile = HostProfile.linuxDevBoxPreset()
         profile.autoReconnect = true
 
         try await controller.connect(to: profile)
@@ -413,13 +413,13 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertTrue(didReconnect)
         XCTAssertEqual(controller.state, .connected)
         XCTAssertEqual(transport.connectCount, 2)
-        XCTAssertEqual(transport.sentStrings, ["fm\r", "fm\r"])
+        XCTAssertEqual(transport.sentStrings, ["tmux attach || tmux\r", "tmux attach || tmux\r"])
     }
 
     func testForegroundReturnDoesNotReconnectWhenAutoReconnectDisabled() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        var profile = HostProfile.macbook20Preset()
+        var profile = HostProfile.windowsWorkstationPreset()
         profile.autoReconnect = false
 
         try await controller.connect(to: profile)
@@ -435,7 +435,7 @@ final class SessionLifecycleTests: XCTestCase {
         let transport = MockTerminalTransport()
         transport.setSuspendNextConnect(true)
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.windows20WSL2Preset()
+        let profile = HostProfile.linuxDevBoxPreset()
 
         let connectTask = Task {
             try await controller.connect(to: profile, initialSize: .defaultSize)
@@ -449,14 +449,14 @@ final class SessionLifecycleTests: XCTestCase {
 
         XCTAssertEqual(controller.state, .connected)
         XCTAssertEqual(controller.lastTerminalSize, TerminalSize(cols: 46, rows: 35))
-        XCTAssertEqual(transport.eventLog, ["resize:46x35", "send:fm\r"])
+        XCTAssertEqual(transport.eventLog, ["resize:46x35", "send:tmux attach || tmux\r"])
     }
 
     func testForegroundBounceDuringConnectingDoesNotDuplicateHandshake() async throws {
         let transport = MockTerminalTransport()
         transport.setSuspendNextConnect(true)
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.windows20WSL2Preset()
+        let profile = HostProfile.linuxDevBoxPreset()
 
         let connectTask = Task {
             try await controller.connect(to: profile)
@@ -477,7 +477,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testStaleStreamEventsDoNotOverwriteControllerState() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.macbook20Preset()
+        let profile = HostProfile.windowsWorkstationPreset()
 
         try await controller.connect(to: profile)
         XCTAssertEqual(controller.state, .connected)
@@ -488,7 +488,7 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertEqual(controller.state, .connected)
 
         // If startup command fails, queued .connected from stream must not overwrite .failed
-        let wslProfile = HostProfile.windows20WSL2Preset()
+        let wslProfile = HostProfile.linuxDevBoxPreset()
         transport.setFailNextSend(true)
         do {
             try await controller.connect(to: wslProfile)
@@ -505,7 +505,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testOutboundEnqueuePreservesFIFOOrderAndCoalescesConsecutiveResizes() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.macbook20Preset()
+        let profile = HostProfile.windowsWorkstationPreset()
 
         try await controller.connect(to: profile)
         transport.setSendDelay(milliseconds: 15)
@@ -528,7 +528,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testHalfOpenSocketDetectedByForegroundProbeTriggersReconnect() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        var profile = HostProfile.windows20WSL2Preset()
+        var profile = HostProfile.linuxDevBoxPreset()
         profile.autoReconnect = true
 
         try await controller.connect(to: profile)
@@ -542,7 +542,7 @@ final class SessionLifecycleTests: XCTestCase {
         XCTAssertTrue(didReconnect)
         XCTAssertEqual(controller.state, .connected)
         XCTAssertEqual(transport.connectCount, 2)
-        XCTAssertEqual(transport.sentStrings, ["fm\r", "fm\r"])
+        XCTAssertEqual(transport.sentStrings, ["tmux attach || tmux\r", "tmux attach || tmux\r"])
     }
 
     func testLivenessProbeTimesOutPromptlyOnHungOperation() async {
@@ -566,7 +566,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testUploadFileRejectsTraversalAndControlCharactersAtControllerBoundary() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        try await controller.connect(to: HostProfile.windows20WSL2Preset())
+        try await controller.connect(to: HostProfile.linuxDevBoxPreset())
 
         for badFilename in ["../../.ssh/authorized_keys", "/", "sub/img.jpg", "img\u{03}id\r.jpg"] {
             do {
@@ -593,7 +593,7 @@ final class SessionLifecycleTests: XCTestCase {
             name: "test",
             hostname: "127.0.0.1",
             port: 2222,
-            username: "cisco",
+            username: "devuser",
             authMethod: .generatedEd25519(keyID: "bad-generated-key")
         )
 
@@ -626,7 +626,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testImmediateDisconnectDuringConnectDoesNotLeaveControllerStuckConnected() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.macbook20Preset()
+        let profile = HostProfile.windowsWorkstationPreset()
 
         transport.setImmediatePostConnectState(.disconnected)
         try await controller.connect(to: profile)
@@ -652,8 +652,8 @@ final class SessionLifecycleTests: XCTestCase {
         transport.setSuspendNextConnectCount(2)
         transport.setResizeDelay(milliseconds: 50)
         let controller = TerminalSessionController(transport: transport)
-        let hostA = HostProfile.windows20WSL2Preset()
-        let hostB = HostProfile.macbook20Preset()
+        let hostA = HostProfile.linuxDevBoxPreset()
+        let hostB = HostProfile.windowsWorkstationPreset()
 
         let firstConnect = Task {
             try await controller.connect(to: hostA, initialSize: .defaultSize)
@@ -686,8 +686,8 @@ final class SessionLifecycleTests: XCTestCase {
     func testConnectWaitsForInFlightDisconnectBeforeOpeningNextSession() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let hostA = HostProfile.windows20WSL2Preset()
-        let hostB = HostProfile.macbook20Preset()
+        let hostA = HostProfile.linuxDevBoxPreset()
+        let hostB = HostProfile.windowsWorkstationPreset()
 
         try await controller.connect(to: hostA)
         XCTAssertEqual(controller.state, .connected)
@@ -719,8 +719,8 @@ final class SessionLifecycleTests: XCTestCase {
     func testRetryConnectWaitsForFailedConnectErrorDisconnectBeforeConnecting() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let hostA = HostProfile.windows20WSL2Preset()
-        let hostB = HostProfile.macbook20Preset()
+        let hostA = HostProfile.linuxDevBoxPreset()
+        let hostB = HostProfile.windowsWorkstationPreset()
 
         transport.setFailNextConnectError(CitadelSSHError.notConnected)
         transport.setSuspendNextDisconnectCount(1)
@@ -755,7 +755,7 @@ final class SessionLifecycleTests: XCTestCase {
     func testCancelledConnectTransitionsToDisconnectedInsteadOfFailed() async throws {
         let transport = MockTerminalTransport()
         let controller = TerminalSessionController(transport: transport)
-        let profile = HostProfile.macbook20Preset()
+        let profile = HostProfile.windowsWorkstationPreset()
 
         transport.setFailNextConnectError(CancellationError())
 

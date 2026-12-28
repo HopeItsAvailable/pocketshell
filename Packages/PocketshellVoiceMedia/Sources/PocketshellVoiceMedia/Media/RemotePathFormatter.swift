@@ -1,6 +1,6 @@
 import Foundation
 
-/// Optional SFTP-to-PTY path prefix rewrite rule (e.g., Windows OpenSSH `C:/Users/HaMik/` -> WSL2 `/mnt/c/Users/HaMik/`).
+/// Optional SFTP-to-PTY path prefix rewrite rule (e.g., Windows OpenSSH `C:/Users/user/` -> WSL2 `/mnt/c/Users/user/`).
 public struct PathRewriteConfig: Equatable, Sendable, Codable {
     public let sftpPrefix: String
     public let ptyPrefix: String

@@ -28,6 +28,10 @@
 	<string>Pocketshell accesses your photo library to upload selected images over SFTP and insert their remote path into the terminal.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>Pocketshell uses on-device Apple Speech Recognition to transcribe voice commands without leaving the terminal.</string>
+	<key>UIAppFonts</key>
+	<array>
+		<string>JetBrainsMonoNerdFontMono-Regular.ttf</string>
+	</array>
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
 	<key>UILaunchScreen</key>

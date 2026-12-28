@@ -4,24 +4,24 @@ import XCTest
 final class RemotePathFormatterTests: XCTestCase {
     func testStandardLinuxPathUnquotedWithTrailingSpace() {
         let formatted = RemotePathFormatter.formatForTerminal(
-            remotePath: "/home/cisco/.term-uploads/img-20261223-010203-a4f1.jpg"
+            remotePath: "/home/devuser/.term-uploads/img-20261223-010203-a4f1.jpg"
         )
-        XCTAssertEqual(formatted, "/home/cisco/.term-uploads/img-20261223-010203-a4f1.jpg ")
+        XCTAssertEqual(formatted, "/home/devuser/.term-uploads/img-20261223-010203-a4f1.jpg ")
     }
 
     func testTrailingSpaceToggle() {
         let formatted = RemotePathFormatter.formatForTerminal(
-            remotePath: "/home/cisco/.term-uploads/img.jpg",
+            remotePath: "/home/devuser/.term-uploads/img.jpg",
             appendTrailingSpace: false
         )
-        XCTAssertEqual(formatted, "/home/cisco/.term-uploads/img.jpg")
+        XCTAssertEqual(formatted, "/home/devuser/.term-uploads/img.jpg")
     }
 
     func testPosixShellEscapingForSpacesQuotesDollarAndBackticks() {
         let spaced = RemotePathFormatter.formatForTerminal(
-            remotePath: "/home/cisco/my uploads/screen shot 1.jpg"
+            remotePath: "/home/devuser/my uploads/screen shot 1.jpg"
         )
-        XCTAssertEqual(spaced, "'/home/cisco/my uploads/screen shot 1.jpg' ")
+        XCTAssertEqual(spaced, "'/home/devuser/my uploads/screen shot 1.jpg' ")
 
         let treacherous = RemotePathFormatter.formatForTerminal(
             remotePath: "/tmp/o'reilly/$HOME/`id`;(test).jpg",
@@ -34,55 +34,55 @@ final class RemotePathFormatterTests: XCTestCase {
 
     func testWindowsOpenSSHForwardSlashRewriteToWSL2() {
         let rewrite = PathRewriteConfig(
-            sftpPrefix: "C:/Users/HaMik/",
-            ptyPrefix: "/mnt/c/Users/HaMik/"
+            sftpPrefix: "C:/Users/alice/",
+            ptyPrefix: "/mnt/c/Users/alice/"
         )
 
         let formatted = RemotePathFormatter.formatForTerminal(
-            remotePath: "C:/Users/HaMik/.term-uploads/img.jpg",
+            remotePath: "C:/Users/alice/.term-uploads/img.jpg",
             rewrite: rewrite
         )
-        XCTAssertEqual(formatted, "/mnt/c/Users/HaMik/.term-uploads/img.jpg ")
+        XCTAssertEqual(formatted, "/mnt/c/Users/alice/.term-uploads/img.jpg ")
     }
 
     func testWindowsOpenSSHBackslashAndCaseInsensitiveDriveRewriteToWSL2() {
         let rewrite = PathRewriteConfig(
-            sftpPrefix: "C:/Users/HaMik",
-            ptyPrefix: "/mnt/c/Users/HaMik"
+            sftpPrefix: "C:/Users/alice",
+            ptyPrefix: "/mnt/c/Users/alice"
         )
 
         let formatted = RemotePathFormatter.formatForTerminal(
-            remotePath: #"c:\Users\HaMik\.term-uploads\img.jpg"#,
+            remotePath: #"c:\Users\alice\.term-uploads\img.jpg"#,
             rewrite: rewrite
         )
-        XCTAssertEqual(formatted, "/mnt/c/Users/HaMik/.term-uploads/img.jpg ")
+        XCTAssertEqual(formatted, "/mnt/c/Users/alice/.term-uploads/img.jpg ")
     }
 
     func testWindowsPathWithSpacesRewrittenAndShellEscaped() {
         let rewrite = PathRewriteConfig(
-            sftpPrefix: #"C:\Users\HaMik\"#,
-            ptyPrefix: "/mnt/c/Users/HaMik"
+            sftpPrefix: #"C:\Users\alice\"#,
+            ptyPrefix: "/mnt/c/Users/alice"
         )
 
         let formatted = RemotePathFormatter.formatForTerminal(
-            remotePath: #"C:\Users\HaMik\My Screenshots\photo '1'.jpg"#,
+            remotePath: #"C:\Users\alice\My Screenshots\photo '1'.jpg"#,
             rewrite: rewrite
         )
-        XCTAssertEqual(formatted, "'/mnt/c/Users/HaMik/My Screenshots/photo '\\''1'\\''.jpg' ")
+        XCTAssertEqual(formatted, "'/mnt/c/Users/alice/My Screenshots/photo '\\''1'\\''.jpg' ")
     }
 
     func testNonMatchingPrefixPassthroughAndBoundarySafety() {
         let rewrite = PathRewriteConfig(
-            sftpPrefix: "C:/Users/HaMik",
-            ptyPrefix: "/mnt/c/Users/HaMik"
+            sftpPrefix: "C:/Users/alice",
+            ptyPrefix: "/mnt/c/Users/alice"
         )
 
         // Completely different Linux path remains untouched.
-        let linuxPath = "/home/cisco/.term-uploads/img.jpg"
+        let linuxPath = "/home/devuser/.term-uploads/img.jpg"
         XCTAssertEqual(RemotePathFormatter.rewrite(linuxPath, config: rewrite), linuxPath)
 
-        // Sibling directory sharing a string prefix ("HaMikBackup") must NOT rewrite.
-        let siblingPath = "C:/Users/HaMikBackup/.term-uploads/img.jpg"
+        // Sibling directory sharing a string prefix ("aliceBackup") must NOT rewrite.
+        let siblingPath = "C:/Users/aliceBackup/.term-uploads/img.jpg"
         XCTAssertEqual(RemotePathFormatter.rewrite(siblingPath, config: rewrite), siblingPath)
     }
 
@@ -115,12 +115,12 @@ final class RemotePathFormatterTests: XCTestCase {
         )
 
         let tildeRewrite = PathRewriteConfig(
-            sftpPrefix: "C:/Users/HaMik",
+            sftpPrefix: "C:/Users/alice",
             ptyPrefix: "~/uploads"
         )
         XCTAssertEqual(
             RemotePathFormatter.formatForTerminal(
-                remotePath: #"C:\Users\HaMik\my dir\img.jpg"#,
+                remotePath: #"C:\Users\alice\my dir\img.jpg"#,
                 rewrite: tildeRewrite
             ),
             "~/'uploads/my dir/img.jpg' "

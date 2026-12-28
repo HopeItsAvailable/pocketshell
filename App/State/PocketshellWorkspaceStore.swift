@@ -59,13 +59,17 @@ final class PocketshellWorkspaceStore {
     var keyEncoder = QuickKeyEncoder()
     var drawerPanel: ExtraKeysDrawerPanel = .collapsed
     var isExtraKeysVisible: Bool = true
+    var isKeyboardVisible: Bool = false
+    var isSelectModeActive: Bool = false
     var pendingURL: URLConfirmationPayload?
+    var copySheetPayload: TerminalCopySnapshotPayload?
 
     var isSettingsPresented: Bool = false
     var isMediaIntakePresented: Bool = false
     var isNewTabHostPickerPresented: Bool = false
     var editorSession: HostEditorSession?
     var globalAlertError: String?
+    private(set) var hasSavedWhisperAPIKey: Bool = false
 
     let hostKeyPrompter = HostKeyPromptCoordinator()
     let voiceStateMachine: VoiceSessionStateMachine
@@ -75,11 +79,18 @@ final class PocketshellWorkspaceStore {
     let hostStore: any HostStoreProtocol
     let knownHostsStore: any KnownHostsStoreProtocol
     let preferencesStore: AppPreferencesStore
+    let voiceAPIKeyStore: VoiceAPIKeyStore
 
     @ObservationIgnored
     private let transportFactory: TransportFactory
     @ObservationIgnored
     private let voiceHaptics: ConfigurableVoiceHaptics
+    @ObservationIgnored
+    private let appleVoiceEngine: AppleSpeechVoiceEngine?
+    @ObservationIgnored
+    private let whisperVoiceEngine: WhisperAPIVoiceEngine?
+    @ObservationIgnored
+    private let routingVoiceBackend: RoutingSpeechBackend?
     @ObservationIgnored
     private let clipboardTextProvider: @MainActor () -> String?
     @ObservationIgnored
@@ -89,28 +100,64 @@ final class PocketshellWorkspaceStore {
         hostStore: any HostStoreProtocol = KeychainHostStore(),
         knownHostsStore: any KnownHostsStoreProtocol = KeychainKnownHostsStore(),
         preferencesStore: AppPreferencesStore = AppPreferencesStore(),
+        voiceAPIKeyStore: VoiceAPIKeyStore = VoiceAPIKeyStore(),
         transportFactory: TransportFactory? = nil,
-        voiceBackend: any SpeechRecognitionBackendProtocol = AppleSpeechVoiceEngine(),
+        voiceBackend: (any SpeechRecognitionBackendProtocol)? = nil,
         voiceHapticsBase: any VoiceHapticsProtocol = SystemVoiceHaptics(),
         clipboardTextProvider: (@MainActor () -> String?)? = nil
     ) {
         self.hostStore = hostStore
         self.knownHostsStore = knownHostsStore
         self.preferencesStore = preferencesStore
+        self.voiceAPIKeyStore = voiceAPIKeyStore
 
         let loadedSettings = preferencesStore.loadSettings()
         self.settings = loadedSettings
         self.snippets = preferencesStore.loadSnippets()
+
+        let savedAPIKey = voiceAPIKeyStore.loadWhisperAPIKey()
+        self.hasSavedWhisperAPIKey = savedAPIKey != nil
 
         let configurableHaptics = ConfigurableVoiceHaptics(
             base: voiceHapticsBase,
             isEnabled: loadedSettings.hapticsEnabled
         )
         self.voiceHaptics = configurableHaptics
+
+        let effectiveBackend: any SpeechRecognitionBackendProtocol
+        if let injectedBackend = voiceBackend {
+            self.appleVoiceEngine = nil
+            self.whisperVoiceEngine = nil
+            self.routingVoiceBackend = nil
+            effectiveBackend = injectedBackend
+        } else {
+            let apple = AppleSpeechVoiceEngine(
+                locale: .current,
+                customVocabulary: loadedSettings.voiceCustomVocabulary
+            )
+            let whisper = WhisperAPIVoiceEngine(
+                configuration: Self.makeWhisperConfiguration(
+                    settings: loadedSettings,
+                    apiKey: savedAPIKey
+                )
+            )
+            let router = RoutingSpeechBackend(
+                appleBackend: apple,
+                whisperBackend: whisper,
+                initialRoute: loadedSettings.voiceEngine == .whisperAPI ? .whisperAPI : .appleOnDevice
+            )
+            self.appleVoiceEngine = apple
+            self.whisperVoiceEngine = whisper
+            self.routingVoiceBackend = router
+            effectiveBackend = router
+        }
+
         self.voiceStateMachine = VoiceSessionStateMachine(
-            backend: voiceBackend,
+            backend: effectiveBackend,
             haptics: configurableHaptics,
-            autoEnterEnabled: loadedSettings.voiceAutoEnter
+            autoEnterEnabled: loadedSettings.voiceAutoEnter,
+            autoSendAfterPauseEnabled: loadedSettings.voiceAutoSendAfterPause,
+            autoSendPauseDelaySeconds: loadedSettings.voiceAutoSendDelaySeconds
         )
 
         self.transportFactory = transportFactory ?? { _, _, challengeHandler in
@@ -351,6 +398,10 @@ final class PocketshellWorkspaceStore {
         let transport = transportFactory(sessionID, profile, challengeHandler)
         let controller = TerminalSessionController(transport: transport)
         let bridge = TerminalViewBridge()
+        bridge.onKeyboardVisibilityChange = { [weak self] visible in
+            guard let self, self.activeSessionID == sessionID else { return }
+            self.isKeyboardVisible = visible
+        }
         let uploadConfiguration = HostProfileAdapter.makeUploadConfiguration(
             for: profile,
             settings: settings
@@ -410,6 +461,8 @@ final class PocketshellWorkspaceStore {
         for existingSession in sessions {
             existingSession.terminalBridge.dismissKeyboard()
         }
+        isKeyboardVisible = false
+        exitSelectMode()
 
         sessions.append(session)
         activeSessionID = sessionID
@@ -423,14 +476,18 @@ final class PocketshellWorkspaceStore {
     func selectTab(_ sessionID: UUID) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
         let previousSession = activeSession
+        exitSelectMode()
         if previousSession?.id != sessionID {
-            let shouldTransferFocus = previousSession?.terminalBridge.isKeyboardFocused ?? false
+            let shouldTransferFocus = isKeyboardVisible || (previousSession?.terminalBridge.isKeyboardFocused ?? false)
             for existingSession in sessions where existingSession.id != sessionID {
                 existingSession.terminalBridge.dismissKeyboard()
             }
             activeSessionID = sessionID
             if shouldTransferFocus {
                 session.terminalBridge.focusKeyboard()
+                isKeyboardVisible = true
+            } else {
+                isKeyboardVisible = false
             }
         } else {
             activeSessionID = sessionID
@@ -487,9 +544,12 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.dismissError()
         isMediaIntakePresented = false
         isNewTabHostPickerPresented = false
+        copySheetPayload = nil
+        exitSelectMode()
         for session in sessions {
             session.terminalBridge.dismissKeyboard()
         }
+        isKeyboardVisible = false
         isShowingWorkspace = false
     }
 
@@ -615,8 +675,8 @@ final class PocketshellWorkspaceStore {
 
     /// Handles workspace-level `CommandDialAction` side effects not already performed by
     /// `TerminalWorkspaceView` (which already invokes `onSendSequence` for `.sendKey`/`.tmux`,
-    /// `onVoiceTap` for `.openVoice`, `onImageTap` for `.uploadImage`, and updates `drawerPanel`
-    /// / `isExtraKeysVisible` for `.openSnippets` / `.toggleKeyboard`).
+    /// `onVoiceTap` for `.openVoice`, `onImageTap` for `.uploadImage`, `onRequestCopyScreen`
+    /// for `.copyScreen`, and updates `drawerPanel` for `.openSnippets`).
     func handleCommandDialAction(_ action: CommandDialAction) {
         switch action {
         case .pasteClipboard:
@@ -624,13 +684,66 @@ final class PocketshellWorkspaceStore {
                 sendSequenceToActiveSession(text)
             }
         case .toggleKeyboard:
-            if isExtraKeysVisible {
-                activeSession?.terminalBridge.focusKeyboard()
-            } else {
-                activeSession?.terminalBridge.dismissKeyboard()
-            }
-        case .openVoice, .uploadImage, .openSnippets, .sendKey, .tmux:
+            toggleKeyboardSynchronized()
+        case .toggleSelectMode:
+            toggleSelectMode()
+        case .copyScreen, .openVoice, .uploadImage, .openSnippets, .sendKey, .tmux:
             break
+        }
+    }
+
+    /// Toggles the iOS software keyboard using the true synchronized visibility state so that
+    /// after Voice dictation (or any sheet/system dismissal) hides the keyboard, a single tap
+    /// immediately reopens it instead of requiring two taps.
+    func toggleKeyboardSynchronized() {
+        let currentlyVisible = isKeyboardVisible || (activeSession?.terminalBridge.isKeyboardFocused ?? false)
+        if currentlyVisible {
+            isExtraKeysVisible = false
+            drawerPanel = .collapsed
+            isKeyboardVisible = false
+            activeSession?.terminalBridge.dismissKeyboard()
+        } else {
+            exitSelectMode()
+            isExtraKeysVisible = true
+            isKeyboardVisible = true
+            activeSession?.terminalBridge.focusKeyboard()
+        }
+    }
+
+    /// Synchronizes keyboard visibility from UIKit keyboard show/hide notifications.
+    func handleSystemKeyboardVisibilityChange(_ visible: Bool) {
+        isKeyboardVisible = visible
+        activeSession?.terminalBridge.syncKeyboardVisibility(visible)
+    }
+
+    func presentCopyScreenSheet() {
+        guard let activeSession else { return }
+        exitSelectMode()
+        activeSession.terminalBridge.dismissKeyboard()
+        isKeyboardVisible = false
+        let snapshot = activeSession.terminalBridge.captureTextSnapshot()
+        copySheetPayload = TerminalCopySnapshotPayload(
+            title: activeSession.host.name,
+            visibleText: snapshot.visibleText,
+            scrollbackText: snapshot.scrollbackText
+        )
+    }
+
+    func toggleSelectMode() {
+        let next = !isSelectModeActive
+        isSelectModeActive = next
+        if next {
+            activeSession?.terminalBridge.dismissKeyboard()
+            isKeyboardVisible = false
+        }
+        activeSession?.terminalBridge.setSelectionMode(next)
+    }
+
+    func exitSelectMode() {
+        guard isSelectModeActive else { return }
+        isSelectModeActive = false
+        for session in sessions {
+            session.terminalBridge.setSelectionMode(false)
         }
     }
 
@@ -664,7 +777,9 @@ final class PocketshellWorkspaceStore {
     // MARK: - Voice & Media
 
     func prepareForVoiceDictation() {
+        exitSelectMode()
         activeSession?.terminalBridge.dismissKeyboard()
+        isKeyboardVisible = false
         drawerPanel = .collapsed
     }
 
@@ -687,7 +802,33 @@ final class PocketshellWorkspaceStore {
         guard let activeSession else { return }
         activeSession.updateUploadConfiguration(settings: settings)
         activeSession.terminalBridge.dismissKeyboard()
+        isKeyboardVisible = false
         isMediaIntakePresented = true
+    }
+
+    func saveWhisperAPIKey(_ apiKey: String) {
+        do {
+            try voiceAPIKeyStore.saveWhisperAPIKey(apiKey)
+            let saved = voiceAPIKeyStore.loadWhisperAPIKey()
+            hasSavedWhisperAPIKey = saved != nil
+            whisperVoiceEngine?.updateConfiguration(
+                Self.makeWhisperConfiguration(settings: settings, apiKey: saved)
+            )
+        } catch {
+            globalAlertError = error.localizedDescription
+        }
+    }
+
+    func clearWhisperAPIKey() {
+        do {
+            try voiceAPIKeyStore.deleteWhisperAPIKey()
+            hasSavedWhisperAPIKey = false
+            whisperVoiceEngine?.updateConfiguration(
+                Self.makeWhisperConfiguration(settings: settings, apiKey: nil)
+            )
+        } catch {
+            globalAlertError = error.localizedDescription
+        }
     }
 
     // MARK: - Settings & Font Size Sync
@@ -695,9 +836,19 @@ final class PocketshellWorkspaceStore {
     func applyUpdatedSettings(_ newSettings: PocketshellSettingsModel) {
         let sanitized = PocketshellSettingsModel(
             fontSize: newSettings.fontSize,
+            terminalFont: newSettings.terminalFont,
+            dialCustomSlot: newSettings.dialCustomSlot,
+            holdArrowEnabled: newSettings.holdArrowEnabled,
+            holdArrowZone: newSettings.holdArrowZone,
             trackpadHoldMilliseconds: newSettings.trackpadHoldMilliseconds,
             trackpadStepPoints: newSettings.trackpadStepPoints,
             voiceAutoEnter: newSettings.voiceAutoEnter,
+            voiceAutoSendAfterPause: newSettings.voiceAutoSendAfterPause,
+            voiceAutoSendDelaySeconds: newSettings.voiceAutoSendDelaySeconds,
+            voiceEngine: newSettings.voiceEngine,
+            voiceCustomVocabulary: newSettings.voiceCustomVocabulary,
+            whisperEndpointURL: newSettings.whisperEndpointURL,
+            whisperModel: newSettings.whisperModel,
             jpegQuality: newSettings.jpegQuality,
             maxImageDimensionPx: newSettings.maxImageDimensionPx,
             autoReconnect: newSettings.autoReconnect,
@@ -708,10 +859,24 @@ final class PocketshellWorkspaceStore {
         preferencesStore.saveSettings(sanitized)
 
         voiceStateMachine.autoEnterEnabled = sanitized.voiceAutoEnter
+        voiceStateMachine.autoSendAfterPauseEnabled = sanitized.voiceAutoSendAfterPause
+        voiceStateMachine.autoSendPauseDelaySeconds = sanitized.voiceAutoSendDelaySeconds
         voiceHaptics.isEnabled = sanitized.hapticsEnabled
 
+        appleVoiceEngine?.updateCustomVocabulary(sanitized.voiceCustomVocabulary)
+        whisperVoiceEngine?.updateConfiguration(
+            Self.makeWhisperConfiguration(
+                settings: sanitized,
+                apiKey: voiceAPIKeyStore.loadWhisperAPIKey()
+            )
+        )
+        routingVoiceBackend?.setRoute(
+            sanitized.voiceEngine == .whisperAPI ? .whisperAPI : .appleOnDevice
+        )
+
+        let coreFontFamily = TerminalFontAdapter.coreFamily(for: sanitized.terminalFont)
         for session in sessions {
-            session.terminalBridge.applyFontSize(sanitized.fontSize)
+            session.terminalBridge.applyFont(family: coreFontFamily, size: sanitized.fontSize)
             session.updateUploadConfiguration(settings: sanitized)
         }
     }
@@ -726,9 +891,22 @@ final class PocketshellWorkspaceStore {
             settings.fontSize = clamped
         }
         preferencesStore.saveSettings(settings)
+        let coreFontFamily = TerminalFontAdapter.coreFamily(for: settings.terminalFont)
         for session in sessions {
-            session.terminalBridge.applyFontSize(clamped)
+            session.terminalBridge.applyFont(family: coreFontFamily, size: clamped)
         }
+    }
+
+    private static func makeWhisperConfiguration(
+        settings: PocketshellSettingsModel,
+        apiKey: String?
+    ) -> WhisperAPIVoiceConfiguration {
+        WhisperAPIVoiceConfiguration(
+            endpointURLString: settings.whisperEndpointURL,
+            model: settings.whisperModel,
+            apiKey: apiKey,
+            prompt: DeveloperVoiceVocabulary.whisperPrompt(customRaw: settings.voiceCustomVocabulary)
+        )
     }
 
     // MARK: - Private Helpers
@@ -773,6 +951,9 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.dismissError()
         isMediaIntakePresented = false
         isNewTabHostPickerPresented = false
+        copySheetPayload = nil
+        exitSelectMode()
+        isKeyboardVisible = false
         pendingURL = nil
         drawerPanel = .collapsed
         keyEncoder.clearModifiers()
