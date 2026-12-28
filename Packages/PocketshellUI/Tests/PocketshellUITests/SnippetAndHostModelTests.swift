@@ -236,5 +236,12 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertEqual(decoded.holdArrowZone, .rightHalf)
         XCTAssertFalse(decoded.voiceAutoSendAfterPause)
         XCTAssertEqual(decoded.voiceEngine, .appleOnDevice)
+
+        let cleared = PocketshellSettingsModel(
+            whisperEndpointURL: "",
+            whisperModel: "  "
+        )
+        XCTAssertEqual(cleared.whisperEndpointURL, "")
+        XCTAssertEqual(cleared.whisperModel, "  ")
     }
 }

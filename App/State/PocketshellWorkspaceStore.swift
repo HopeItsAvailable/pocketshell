@@ -498,6 +498,10 @@ final class PocketshellWorkspaceStore {
 
     func closeTab(_ sessionID: UUID) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
+        let wasActive = (activeSessionID == sessionID)
+        if wasActive {
+            exitSelectMode()
+        }
         let session = sessions.remove(at: index)
 
         session.cancelLifecycle()
@@ -506,7 +510,7 @@ final class PocketshellWorkspaceStore {
         session.terminalBridge.dismissKeyboard()
         session.terminalBridge.reset()
 
-        if activeSessionID == sessionID {
+        if wasActive {
             if sessions.isEmpty {
                 activeSessionID = nil
             } else {

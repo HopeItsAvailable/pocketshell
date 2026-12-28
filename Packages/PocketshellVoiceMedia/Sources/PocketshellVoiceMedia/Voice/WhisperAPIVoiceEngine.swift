@@ -33,8 +33,8 @@ public struct WhisperAPIVoiceConfiguration: Equatable, Sendable {
     /// Validates that the configured endpoint is an `http://` or `https://` URL with a non-empty host.
     public var validatedEndpointURL: URL? {
         let trimmed = endpointURLString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let url = URL(string: trimmed),
+        let candidate = trimmed.isEmpty ? Self.defaultEndpointURLString : trimmed
+        guard let url = URL(string: candidate),
               let scheme = url.scheme?.lowercased(),
               (scheme == "http" || scheme == "https"),
               let host = url.host,

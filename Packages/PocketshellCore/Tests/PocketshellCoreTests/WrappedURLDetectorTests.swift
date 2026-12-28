@@ -743,4 +743,22 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(listItem1?.url.absoluteString, "https://github.com/HopeItsAvailable/pocketshell")
         XCTAssertEqual(listItem1?.isMultiLine, false)
     }
+
+    func testTerminalTextExtractorVisibleRowsRespectsScrollViewport() {
+        let allRows = (0..<10).map {
+            TerminalTextExtractor.LineRow(text: "row-\($0)", isWrapped: false)
+        }
+
+        let scrolledUp = TerminalTextExtractor.visibleRows(from: allRows, yDisp: 2, visibleRowCount: 4)
+        XCTAssertEqual(scrolledUp.map(\.text), ["row-2", "row-3", "row-4", "row-5"])
+
+        let atBottom = TerminalTextExtractor.visibleRows(from: allRows, yDisp: 6, visibleRowCount: 4)
+        XCTAssertEqual(atBottom.map(\.text), ["row-6", "row-7", "row-8", "row-9"])
+
+        let clampedHigh = TerminalTextExtractor.visibleRows(from: allRows, yDisp: 99, visibleRowCount: 4)
+        XCTAssertEqual(clampedHigh.map(\.text), ["row-6", "row-7", "row-8", "row-9"])
+
+        let shortBuffer = TerminalTextExtractor.visibleRows(from: Array(allRows.prefix(2)), yDisp: 0, visibleRowCount: 4)
+        XCTAssertEqual(shortBuffer.map(\.text), ["row-0", "row-1"])
+    }
 }

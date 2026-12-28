@@ -720,6 +720,13 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertFalse(store.isSelectModeActive)
         XCTAssertEqual(store.copySheetPayload?.title, session.host.name)
 
+        let secondSession = try XCTUnwrap(store.openSession(for: store.hosts[1]))
+        store.handleCommandDialAction(.toggleSelectMode)
+        XCTAssertTrue(store.isSelectModeActive)
+        store.closeTab(secondSession.id)
+        XCTAssertFalse(store.isSelectModeActive)
+        XCTAssertEqual(store.activeSessionID, session.id)
+
         // Whisper API key persists in Keychain (not UserDefaults) and clears cleanly
         XCTAssertFalse(store.hasSavedWhisperAPIKey)
         store.saveWhisperAPIKey("gsk_sample_key")

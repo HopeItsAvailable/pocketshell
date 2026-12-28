@@ -323,10 +323,8 @@ public struct PocketshellSettingsModel: Equatable, Hashable, Sendable, Codable {
         self.voiceAutoSendDelaySeconds = min(max(voiceAutoSendDelaySeconds, 1.0), 8.0)
         self.voiceEngine = voiceEngine
         self.voiceCustomVocabulary = voiceCustomVocabulary
-        let trimmedEndpoint = whisperEndpointURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.whisperEndpointURL = trimmedEndpoint.isEmpty ? Self.defaultWhisperEndpointURL : trimmedEndpoint
-        let trimmedModel = whisperModel.trimmingCharacters(in: .whitespacesAndNewlines)
-        self.whisperModel = trimmedModel.isEmpty ? Self.defaultWhisperModel : trimmedModel
+        self.whisperEndpointURL = whisperEndpointURL
+        self.whisperModel = whisperModel
         self.jpegQuality = min(max(jpegQuality, 0.40), 1.0)
         self.maxImageDimensionPx = max(512, maxImageDimensionPx)
         self.autoReconnect = autoReconnect

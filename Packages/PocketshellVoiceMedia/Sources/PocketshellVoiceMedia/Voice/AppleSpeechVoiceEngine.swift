@@ -286,6 +286,7 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
 
     private var modernAnalyzerStopHandler: (@Sendable () async -> Void)?
     private var modernAnalyzerCancelHandler: (@Sendable () async -> Void)?
+    private var modernAnalyzerSyncTeardown: (@Sendable () -> Void)?
     #endif
 
     public convenience init(
@@ -320,6 +321,13 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     }
 
     deinit {
+        #if compiler(>=6.2)
+        let syncTeardown = modernAnalyzerSyncTeardown
+        modernAnalyzerStopHandler = nil
+        modernAnalyzerCancelHandler = nil
+        modernAnalyzerSyncTeardown = nil
+        syncTeardown?()
+        #endif
         cancelAllOnQueue(cancelTask: true)
     }
 
@@ -337,6 +345,17 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
         onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void
     ) async throws {
         #if compiler(>=6.2)
+        let priorCancel: (@Sendable () async -> Void)? = lifecycleQueue.sync {
+            let handler = modernAnalyzerCancelHandler
+            modernAnalyzerStopHandler = nil
+            modernAnalyzerCancelHandler = nil
+            modernAnalyzerSyncTeardown = nil
+            return handler
+        }
+        if let priorCancel {
+            await priorCancel()
+        }
+
         if dependencies.prefersModernSpeechAnalyzer, #available(iOS 26.0, *) {
             if try await startModernSpeechAnalyzerIfSupported(onEvent: onEvent) {
                 return
@@ -362,6 +381,7 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
             let handler = modernAnalyzerStopHandler
             modernAnalyzerStopHandler = nil
             modernAnalyzerCancelHandler = nil
+            modernAnalyzerSyncTeardown = nil
             return handler
         }
         if let stopModern {
@@ -384,6 +404,7 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
             let handler = modernAnalyzerCancelHandler
             modernAnalyzerStopHandler = nil
             modernAnalyzerCancelHandler = nil
+            modernAnalyzerSyncTeardown = nil
             return handler
         }
         if let cancelModern {
@@ -420,6 +441,10 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
         let installedLocales = await SpeechTranscriber.installedLocales
         guard installedLocales.contains(where: { $0.identifier == supportedLocale.identifier }) else {
             return false
+        }
+
+        lifecycleQueue.sync {
+            cancelAllOnQueue(cancelTask: true)
         }
 
         let session = dependencies.makeAudioSession()
@@ -462,7 +487,13 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
                 let frameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
                 if let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: frameCapacity) {
                     var error: NSError?
+                    var didSupplyBuffer = false
                     let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+                        if didSupplyBuffer {
+                            outStatus.pointee = .noDataNow
+                            return nil
+                        }
+                        didSupplyBuffer = true
                         outStatus.pointee = .haveData
                         return buffer
                     }
@@ -530,6 +561,11 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
                 inputContinuation.finish()
                 resultsTask.cancel()
                 await analyzer.cancelAndFinishNow()
+            }
+            modernAnalyzerSyncTeardown = {
+                stopAudioOnly()
+                inputContinuation.finish()
+                resultsTask.cancel()
             }
         }
 

@@ -117,6 +117,17 @@ public enum TerminalTextExtractor {
 
         return trimmedLines.joined(separator: "\n")
     }
+
+    public static func visibleRows(
+        from allRows: [LineRow],
+        yDisp: Int,
+        visibleRowCount: Int
+    ) -> [LineRow] {
+        guard !allRows.isEmpty, visibleRowCount > 0 else { return [] }
+        let start = min(max(0, yDisp), max(0, allRows.count - visibleRowCount))
+        let end = min(allRows.count, start + visibleRowCount)
+        return Array(allRows[start..<end])
+    }
 }
 
 #if canImport(UIKit) && canImport(SwiftUI)
@@ -265,9 +276,11 @@ public final class TerminalViewBridge {
         let scrollbackSlice = allRows.count > clampedScrollbackCount
             ? Array(allRows.suffix(clampedScrollbackCount))
             : allRows
-        let visibleSlice = allRows.count > visibleRowCount
-            ? Array(allRows.suffix(visibleRowCount))
-            : allRows
+        let visibleSlice = TerminalTextExtractor.visibleRows(
+            from: allRows,
+            yDisp: terminal.buffer.yDisp,
+            visibleRowCount: visibleRowCount
+        )
 
         return TerminalTextSnapshot(
             visibleText: TerminalTextExtractor.unwrapLines(visibleSlice),

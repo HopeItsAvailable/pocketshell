@@ -344,4 +344,14 @@ final class WhisperAPIVoiceEngineTests: XCTestCase {
         router.setRoute(.whisperAPI)
         XCTAssertFalse(router.supportsLivePartialTranscripts)
     }
+
+    func testWhisperConfigurationFallsBackToDefaultsWhenBlankAndRejectsMalformedURL() {
+        let blank = WhisperAPIVoiceConfiguration(endpointURLString: "   ", model: "")
+        XCTAssertEqual(blank.validatedEndpointURL?.absoluteString, WhisperAPIVoiceConfiguration.defaultEndpointURLString)
+        XCTAssertEqual(blank.effectiveModel, WhisperAPIVoiceConfiguration.defaultModel)
+
+        let malformed = WhisperAPIVoiceConfiguration(endpointURLString: "ftp://invalid.example/audio", model: "custom-model")
+        XCTAssertNil(malformed.validatedEndpointURL)
+        XCTAssertEqual(malformed.effectiveModel, "custom-model")
+    }
 }
