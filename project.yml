@@ -45,6 +45,7 @@ targets:
       configs:
         Debug:
           ENABLE_TESTABILITY: YES
+          DEAD_CODE_STRIPPING: NO
 
   PocketshellAppTests:
     type: bundle.unit-test
@@ -54,12 +55,6 @@ targets:
       - path: Tests/PocketshellAppTests
     dependencies:
       - target: Pocketshell
-      - package: PocketshellCore
-        product: PocketshellCore
-      - package: PocketshellUI
-        product: PocketshellUI
-      - package: PocketshellVoiceMedia
-        product: PocketshellVoiceMedia
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.pocketshell.app.tests
