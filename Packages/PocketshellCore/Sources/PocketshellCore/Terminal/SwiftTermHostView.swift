@@ -263,12 +263,16 @@ internal final class PocketshellTerminalView: TerminalView {
         // Intentionally omit `super.mouseModeChanged(source:)` so SwiftTerm 1.21.0 never installs
         // its left-button drag-selection `panMouseGesture`. Single-finger vertical swipes are
         // routed through `wheelScrollPanGesture` as mouse-wheel events instead.
+        // Guard against re-entrant `Terminal.init` -> `Terminal.setup()` callbacks while
+        // `TerminalView.terminal` is still nil during `super.init(...)`.
+        guard isConfiguredForPocketshell else { return }
         updateScrollInteractionMode()
         scheduleScrollStatePublish()
     }
 
     override func bufferActivated(source: Terminal) {
         super.bufferActivated(source: source)
+        guard isConfiguredForPocketshell else { return }
         updateScrollInteractionMode()
         scheduleScrollStatePublish()
     }
@@ -284,6 +288,7 @@ internal final class PocketshellTerminalView: TerminalView {
     }
 
     func updateScrollInteractionMode() {
+        guard isConfiguredForPocketshell else { return }
         let mode = currentScrollMode
         let isLocalScroll = !mode.isRemoteScroll
         if isScrollEnabled != isLocalScroll {
