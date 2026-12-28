@@ -1,0 +1,106 @@
+import Foundation
+import os
+import PocketshellCore
+import PocketshellUI
+import PocketshellVoiceMedia
+
+/// Persists `PocketshellSettingsModel`, custom `QuickSnippetModel` items, and synchronized
+/// `TerminalFontPreferences` in an injectable `UserDefaults` store.
+final class AppPreferencesStore: @unchecked Sendable {
+    static let settingsKey = "pocketshell.settings.v1"
+    static let snippetsKey = "pocketshell.snippets.v1"
+
+    let userDefaults: UserDefaults
+
+    init(userDefaults: UserDefaults = .standard) {
+        self.userDefaults = userDefaults
+    }
+
+    func loadSettings() -> PocketshellSettingsModel {
+        var settings: PocketshellSettingsModel
+        if let data = userDefaults.data(forKey: Self.settingsKey),
+           let decoded = try? JSONDecoder().decode(PocketshellSettingsModel.self, from: data) {
+            settings = decoded
+        } else {
+            settings = PocketshellSettingsModel()
+        }
+
+        // Reconcile terminal font size if pinch-to-zoom persisted a value directly in TerminalFontPreferences.
+        let storedTerminalFontSize = userDefaults.double(forKey: TerminalFontPreferences.userDefaultsKey)
+        if storedTerminalFontSize > 0 {
+            let clamped = min(max(storedTerminalFontSize, 10.0), 24.0)
+            settings.fontSize = clamped
+            if abs(storedTerminalFontSize - clamped) >= 0.01 {
+                TerminalFontPreferences.saveFontSize(clamped, to: userDefaults)
+            }
+        } else {
+            TerminalFontPreferences.saveFontSize(settings.fontSize, to: userDefaults)
+        }
+
+        return settings
+    }
+
+    func saveSettings(_ settings: PocketshellSettingsModel) {
+        if let data = try? JSONEncoder().encode(settings) {
+            userDefaults.set(data, forKey: Self.settingsKey)
+        }
+        TerminalFontPreferences.saveFontSize(settings.fontSize, to: userDefaults)
+    }
+
+    func loadSnippets() -> [QuickSnippetModel] {
+        guard let data = userDefaults.data(forKey: Self.snippetsKey),
+              let decoded = try? JSONDecoder().decode([QuickSnippetModel].self, from: data) else {
+            return QuickSnippetModel.defaults
+        }
+        return decoded
+    }
+
+    func saveSnippets(_ snippets: [QuickSnippetModel]) {
+        if let data = try? JSONEncoder().encode(snippets) {
+            userDefaults.set(data, forKey: Self.snippetsKey)
+        }
+    }
+}
+
+/// Bridges `PocketshellSettingsModel.hapticsEnabled` into `PocketshellVoiceMedia.VoiceHapticsProtocol`.
+final class ConfigurableVoiceHaptics: VoiceHapticsProtocol {
+    private let base: any VoiceHapticsProtocol
+    private let enabledLock: OSAllocatedUnfairLock<Bool>
+
+    init(
+        base: any VoiceHapticsProtocol = SystemVoiceHaptics(),
+        isEnabled: Bool = true
+    ) {
+        self.base = base
+        self.enabledLock = OSAllocatedUnfairLock(initialState: isEnabled)
+    }
+
+    var isEnabled: Bool {
+        get { enabledLock.withLock { $0 } }
+        set { enabledLock.withLock { $0 = newValue } }
+    }
+
+    @MainActor
+    func playStart() {
+        guard isEnabled else { return }
+        base.playStart()
+    }
+
+    @MainActor
+    func playStop() {
+        guard isEnabled else { return }
+        base.playStop()
+    }
+
+    @MainActor
+    func playCommit() {
+        guard isEnabled else { return }
+        base.playCommit()
+    }
+
+    @MainActor
+    func playError() {
+        guard isEnabled else { return }
+        base.playError()
+    }
+}

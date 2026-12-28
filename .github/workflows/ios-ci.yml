@@ -5,6 +5,7 @@ on:
     branches:
       - main
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ios-ci-${{ github.ref }}
@@ -40,8 +41,10 @@ jobs:
           devices = data.get("devices", {})
 
           def runtime_version(key):
-              m = re.search(r"iOS-(\d+)-(\d+)", key)
-              return (int(m.group(1)), int(m.group(2))) if m else (-1, -1)
+              m = re.search(r"iOS-(\d+)-(\d+)(?:-(\d+))?", key)
+              if not m:
+                  return (-1, -1, -1)
+              return tuple(int(g) if g is not None else 0 for g in m.groups())
 
           ios_runtimes = sorted(
               (k for k in devices.keys() if "SimRuntime.iOS-" in k),
@@ -69,23 +72,47 @@ jobs:
           echo "SIM_ID=$SIM_ID" >> "$GITHUB_ENV"
 
       - name: Run PocketshellCore unit tests on iOS Simulator
+        working-directory: Packages/PocketshellCore
         run: |
-          cd Packages/PocketshellCore
+          set -o pipefail
           xcodebuild test \
             -scheme PocketshellCore \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -skipPackagePluginValidation \
             -derivedDataPath ../../build/CoreTestDerivedData
 
-      - name: Generate Xcode project and build Pocketshell for iOS Simulator
+      - name: Run PocketshellUI unit tests on iOS Simulator
+        working-directory: Packages/PocketshellUI
         run: |
-          xcodegen generate
-          xcodebuild build \
+          set -o pipefail
+          xcodebuild test \
+            -scheme PocketshellUI \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -skipPackagePluginValidation \
+            -derivedDataPath ../../build/UITestDerivedData
+
+      - name: Run PocketshellVoiceMedia unit tests on iOS Simulator
+        working-directory: Packages/PocketshellVoiceMedia
+        run: |
+          set -o pipefail
+          xcodebuild test \
+            -scheme PocketshellVoiceMedia \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            -skipPackagePluginValidation \
+            -derivedDataPath ../../build/VoiceMediaTestDerivedData
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build Pocketshell and run PocketshellAppTests on iOS Simulator
+        run: |
+          set -o pipefail
+          xcodebuild test \
             -project Pocketshell.xcodeproj \
             -scheme Pocketshell \
             -destination "platform=iOS Simulator,id=$SIM_ID" \
             -skipPackagePluginValidation \
-            -derivedDataPath build/SimDerivedData
+            -derivedDataPath build/AppTestDerivedData
 
       - name: Build unsigned LiveContainer IPA
         run: bash scripts/build-unsigned-ipa.sh

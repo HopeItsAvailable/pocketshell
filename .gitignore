@@ -29,3 +29,6 @@ Packages/*/.swiftpm/
 
 # Build outputs
 build/
+
+# Local planning documents
+PRD.md

@@ -10,6 +10,10 @@ options:
 packages:
   PocketshellCore:
     path: Packages/PocketshellCore
+  PocketshellUI:
+    path: Packages/PocketshellUI
+  PocketshellVoiceMedia:
+    path: Packages/PocketshellVoiceMedia
 
 targets:
   Pocketshell:
@@ -23,6 +27,10 @@ targets:
     dependencies:
       - package: PocketshellCore
         product: PocketshellCore
+      - package: PocketshellUI
+        product: PocketshellUI
+      - package: PocketshellVoiceMedia
+        product: PocketshellVoiceMedia
     settings:
       base:
         INFOPLIST_FILE: App/Info.plist
@@ -34,13 +42,40 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         ENABLE_USER_SCRIPT_SANDBOXING: YES
+      configs:
+        Debug:
+          ENABLE_TESTABILITY: YES
+          DEAD_CODE_STRIPPING: NO
+
+  PocketshellAppTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - path: Tests/PocketshellAppTests
+    dependencies:
+      - target: Pocketshell
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.pocketshell.app.tests
+        SWIFT_VERSION: "6.0"
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/Pocketshell.app/Pocketshell"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        CODE_SIGN_STYLE: Automatic
+        ENABLE_USER_SCRIPT_SANDBOXING: YES
 
 schemes:
   Pocketshell:
     build:
       targets:
         Pocketshell: all
+        PocketshellAppTests: [test]
     run:
       config: Debug
+    test:
+      config: Debug
+      targets:
+        - PocketshellAppTests
     archive:
       config: Release
