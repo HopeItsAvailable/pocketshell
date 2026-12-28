@@ -124,7 +124,8 @@ public final class MediaUploadCoordinator {
     public private(set) var lastConvertedPayload: ConvertedImagePayload?
     public var configuration: MediaUploadConfiguration
 
-    /// Invoked upon successful SFTP upload with the rewritten, POSIX-escaped terminal path (+ trailing space if configured).
+    /// Invoked upon successful SFTP upload with the rewritten, POSIX-escaped terminal path(s)
+    /// (space-separated for multi-photo batches, plus a trailing space if configured).
     public var onInjectTerminalPath: ((String) -> Void)?
 
     private let transport: any MediaUploadTransport
