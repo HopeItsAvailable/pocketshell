@@ -6,7 +6,7 @@ Personal sideloaded iOS 17+ SSH terminal app built with Swift 6, SwiftUI, [Swift
 
 - **Connections Home & Host Management**:
   - Grouped obsidian/mint `HostsListView` with 1-tap connect, swipe/context-menu edit, duplicate, and delete, plus an active-sessions return pill when sessions stay running in the background.
-  - `HostEditorView` wired to `KeychainHostStore` with Tailscale quick presets (`windows-20 WSL2 :2222`, `windows-20 WinSSH :22`, `macbook-20 :22`), on-device Ed25519 keypair generation with 1-tap OpenSSH public key copy, PEM/OpenSSH private key import, password auth, startup commands (such as `fm`), terminal theme swatches, and optional SFTP-to-PTY path rewrite rules (e.g. `C:/Users/HaMik/` or `~/.term-uploads/` → `/mnt/c/Users/HaMik/.term-uploads/`).
+  - `HostEditorView` wired to `KeychainHostStore` with Tailscale quick presets (`windows-20 WSL2 :2222`, `windows-20 WinSSH :22`, `macbook-20 :22`), on-device Ed25519 keypair generation with 1-tap OpenSSH public key copy, PEM/OpenSSH private key import, password auth, startup commands (such as `fm`), terminal theme swatches, and optional SFTP-to-PTY path rewrite rules (e.g. `C:/Users/HaMik/` → `/mnt/c/Users/HaMik/` or `~/.term-uploads/` → `/mnt/c/Users/HaMik/.term-uploads/`).
   - LiveContainer-compatible Keychain storage using standard `kSecClassGenericPassword` (no custom Keychain Access Group entitlement or App Extensions).
 - **Hybrid Terminal Workspace & Multi-Session Tabs**:
   - Native `SwiftTerm` VT100/`xterm-256color` truecolor terminal with UTF-8, mouse reporting, 5,000-line scrollback, and bidirectional pinch-to-zoom ↔ Settings font-size persistence.
