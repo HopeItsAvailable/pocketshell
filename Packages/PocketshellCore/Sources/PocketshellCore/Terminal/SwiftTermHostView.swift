@@ -194,6 +194,9 @@ internal final class PocketshellTerminalView: TerminalView {
 
     private func configurePocketshellInteraction() {
         showsVerticalScrollIndicator = false
+        // Remove SwiftTerm's built-in gray keyboard accessory bar so Pocketshell's
+        // ExtraKeysDrawerView is the sole accessory bar above the iOS keyboard.
+        inputAccessoryView = nil
 
         // Disable SwiftTerm's 0.7s long-press context menu (conflicts with HoldArrowTrackpadOverlay
         // and triggers accidental Select/Copy/Paste during slow thumb scrolls) and any SwiftTerm
@@ -562,10 +565,12 @@ public struct SwiftTermHostView: UIViewRepresentable {
             newView.smartQuotesType = .no
             newView.smartDashesType = .no
             newView.smartInsertDeleteType = .no
+            newView.inputAccessoryView = nil
             newView.updateScrollInteractionMode()
             terminalView = newView
         }
 
+        terminalView.inputAccessoryView = nil
         terminalView.terminalDelegate = context.coordinator
 
         applyTheme(theme, to: terminalView)

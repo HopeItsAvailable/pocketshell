@@ -248,7 +248,7 @@ struct AppShellView: View {
 
     private var workspaceView: some View {
         @Bindable var bindableStore = store
-        let shouldShowVoiceButton = !store.isVoiceOverlayPresented && store.drawerPanel == .collapsed
+        let shouldShowVoiceButton = store.isFloatingVoiceButtonVisible
 
         return TerminalWorkspaceView(
             tabs: store.sessionTabs,
@@ -322,7 +322,7 @@ struct AppShellView: View {
                 }
             )
             .padding(.leading, 20)
-            .padding(.bottom, store.isExtraKeysVisible ? 68 : 20)
+            .padding(.bottom, 20)
             .opacity(shouldShowVoiceButton ? 1 : 0)
             .allowsHitTesting(shouldShowVoiceButton)
         }

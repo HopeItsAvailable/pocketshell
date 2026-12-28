@@ -159,6 +159,12 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.state.isActive || voiceStateMachine.state.error != nil
     }
 
+    /// Shows the floating bottom-left voice button only when the Extra Keys bar is hidden
+    /// (since Extra Keys already includes a mic button) and no voice/drawer overlay is open.
+    var isFloatingVoiceButtonVisible: Bool {
+        !isVoiceOverlayPresented && !isExtraKeysVisible && drawerPanel == .collapsed
+    }
+
     func terminalPalette(for host: HostProfile) -> TerminalThemePalette {
         ThemeAdapter.terminalPalette(for: host.themeID)
     }

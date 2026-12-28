@@ -285,6 +285,10 @@ final class TerminalScrollEngineTests: XCTestCase {
         bridge.attach(view)
         view.layoutIfNeeded()
 
+        // SwiftTerm's built-in duplicate gray inputAccessoryView must be removed so only
+        // Pocketshell's ExtraKeysDrawerView sits above the iOS software keyboard.
+        XCTAssertNil(view.inputAccessoryView)
+
         // Built-in 0.7s long-press context menu recognizer must be disabled to prevent accidental
         // Select/Copy/Paste popups while scrolling or using HoldArrowTrackpadOverlay.
         let longPressRecognizers = (view.gestureRecognizers ?? []).compactMap { $0 as? UILongPressGestureRecognizer }

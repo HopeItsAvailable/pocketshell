@@ -184,8 +184,32 @@ final class WorkspaceIntegrationTests: XCTestCase {
         await store.voiceStateMachine.startListening(pushToTalk: false)
         XCTAssertNotNil(store.voiceStateMachine.state.error)
         XCTAssertTrue(store.isVoiceOverlayPresented)
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
         store.voiceStateMachine.dismissError()
         XCTAssertFalse(store.isVoiceOverlayPresented)
+
+        // 6. Floating bottom-left voice mic auto-hides whenever Extra Keys bar is visible
+        XCTAssertTrue(store.isExtraKeysVisible)
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
+
+        store.isExtraKeysVisible = false
+        XCTAssertTrue(store.isFloatingVoiceButtonVisible)
+
+        store.drawerPanel = .snippets
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
+        store.drawerPanel = .collapsed
+        XCTAssertTrue(store.isFloatingVoiceButtonVisible)
+
+        harness.voiceBackend.setPermission(.authorized)
+        store.toggleVoiceDictation()
+        let listeningWhileExtraKeysHidden = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(listeningWhileExtraKeysHidden)
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
+        store.voiceStateMachine.cancel()
+        XCTAssertTrue(store.isFloatingVoiceButtonVisible)
+
+        store.isExtraKeysVisible = true
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
     }
 
     @MainActor
