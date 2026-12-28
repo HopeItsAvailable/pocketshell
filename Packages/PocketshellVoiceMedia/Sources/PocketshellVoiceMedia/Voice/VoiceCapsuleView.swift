@@ -488,75 +488,84 @@ public struct VoiceWaveformView: View {
     }
 }
 
-/// Hands-free push-to-talk microphone control supporting hold-to-dictate with optional Auto-Enter.
+/// Single-tap hands-free microphone control:
+/// - Tap once while idle (or after an error) to start non-push-to-talk listening (`pushToTalk: false`),
+///   keeping `VoiceCapsuleView` open until the user taps `✓`, `↵`, or `✕`.
+/// - Tap again while active to cancel and dismiss cleanly.
 public struct VoicePushToTalkButton: View {
     internal enum Accessibility {
-        static let identifier = "voice.pushToTalk.button"
-        static let label = "Hold to speak"
+        static let identifier = "voice.tapToSpeak.button"
+        static let startLabel = "Tap to speak"
+        static let stopLabel = "Stop voice input"
     }
 
     @Bindable private var stateMachine: VoiceSessionStateMachine
-    @GestureState private var isPressing = false
-    @State private var startTask: Task<Void, Never>?
+    private let onBeforeStart: (@MainActor () -> Void)?
+    @State private var toggleTask: Task<Void, Never>?
 
-    public init(stateMachine: VoiceSessionStateMachine) {
+    public init(
+        stateMachine: VoiceSessionStateMachine,
+        onBeforeStart: (@MainActor () -> Void)? = nil
+    ) {
         self.stateMachine = stateMachine
+        self.onBeforeStart = onBeforeStart
+    }
+
+    internal var accessibilityLabelText: String {
+        stateMachine.state.isActive ? Accessibility.stopLabel : Accessibility.startLabel
+    }
+
+    internal func performTap() async {
+        if stateMachine.state.isActive {
+            stateMachine.cancel()
+        } else {
+            onBeforeStart?()
+            await stateMachine.startListening(pushToTalk: false)
+        }
     }
 
     public var body: some View {
-        Image(systemName: stateMachine.state.isListening ? "mic.fill" : "mic")
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(
-                stateMachine.state.isListening
-                    ? VoiceMediaTheme.coralAccent
-                    : VoiceMediaTheme.primaryText
-            )
-            .frame(width: 40, height: 40)
-            .background(
-                Circle()
-                    .fill(
-                        stateMachine.state.isListening
-                            ? VoiceMediaTheme.coralAccent.opacity(0.18)
-                            : VoiceMediaTheme.controlFill
-                    )
-            )
-            .overlay(
-                Circle()
-                    .strokeBorder(
-                        stateMachine.state.isListening
-                            ? VoiceMediaTheme.coralAccent.opacity(0.6)
-                            : VoiceMediaTheme.hairlineBorder,
-                        lineWidth: 1
-                    )
-            )
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($isPressing) { _, state, _ in
-                        state = true
-                    }
-            )
-            .onChange(of: isPressing) { _, pressing in
-                if pressing {
-                    startTask?.cancel()
-                    startTask = Task {
-                        await stateMachine.startListening(pushToTalk: true)
-                    }
-                } else {
-                    startTask?.cancel()
-                    startTask = nil
-                    if stateMachine.isPushToTalkActive {
-                        _ = stateMachine.endPushToTalk()
-                    }
+        let isActive = stateMachine.state.isActive
+        Button {
+            if stateMachine.state.isActive {
+                toggleTask?.cancel()
+                toggleTask = nil
+                stateMachine.cancel()
+            } else {
+                toggleTask?.cancel()
+                toggleTask = Task {
+                    await performTap()
                 }
             }
-            .onDisappear {
-                startTask?.cancel()
-                startTask = nil
-                if stateMachine.isPushToTalkActive {
-                    _ = stateMachine.endPushToTalk()
-                }
-            }
-            .accessibilityLabel(Accessibility.label)
-            .accessibilityIdentifier(Accessibility.identifier)
+        } label: {
+            Image(systemName: isActive ? "mic.fill" : "mic")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(
+                    isActive
+                        ? VoiceMediaTheme.coralAccent
+                        : VoiceMediaTheme.primaryText
+                )
+                .frame(width: 44, height: 44)
+                .background(
+                    Circle()
+                        .fill(
+                            isActive
+                                ? VoiceMediaTheme.coralAccent.opacity(0.18)
+                                : VoiceMediaTheme.controlFill
+                        )
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            isActive
+                                ? VoiceMediaTheme.coralAccent.opacity(0.6)
+                                : VoiceMediaTheme.hairlineBorder,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabelText)
+        .accessibilityIdentifier(Accessibility.identifier)
     }
 }

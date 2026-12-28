@@ -297,10 +297,11 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         XCTAssertTrue(capsuleView.accessibilityDescriptors.isEmpty)
     }
 
-    // MARK: - VoicePushToTalkButton
+    // MARK: - VoicePushToTalkButton (Tap-to-Speak)
 
-    func testVoicePushToTalkButtonHostedWithAutoEnterFalseVsTrue() async throws {
+    func testVoiceTapToSpeakButtonStartsHandsFreeCapsuleAndSupportsCommitOrToggleCancel() async throws {
         var committed: [VoiceCommitEvent] = []
+        var beforeStartCount = 0
         let stateMachine = VoiceSessionStateMachine(
             haptics: NoOpVoiceHaptics(),
             autoEnterEnabled: false,
@@ -308,10 +309,13 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         )
 
         let capsuleView = VoiceCapsuleView(stateMachine: stateMachine)
-        let pttButton = VoicePushToTalkButton(stateMachine: stateMachine)
+        let micButton = VoicePushToTalkButton(
+            stateMachine: stateMachine,
+            onBeforeStart: { beforeStartCount += 1 }
+        )
         let combinedView = VStack(spacing: 16) {
             capsuleView
-            pttButton
+            micButton
         }
         let harness = HostedViewHarness(
             rootView: combinedView,
@@ -319,51 +323,74 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         )
         defer { harness.tearDown() }
 
-        XCTAssertEqual(VoicePushToTalkButton.Accessibility.identifier, "voice.pushToTalk.button")
-        XCTAssertEqual(VoicePushToTalkButton.Accessibility.label, "Hold to speak")
+        XCTAssertEqual(VoicePushToTalkButton.Accessibility.identifier, "voice.tapToSpeak.button")
+        XCTAssertEqual(micButton.accessibilityLabelText, "Tap to speak")
 
-        let idleHeight = try XCTUnwrap(harness.waitUntilHeight { $0 >= 40 })
-        XCTAssertGreaterThanOrEqual(idleHeight, 40)
+        let idleHeight = try XCTUnwrap(harness.waitUntilHeight { $0 >= 44 })
+        XCTAssertGreaterThanOrEqual(idleHeight, 44)
 
-        let idleButtonImage = try XCTUnwrap(renderCGImage(of: pttButton, width: 60))
+        let idleButtonImage = try XCTUnwrap(renderCGImage(of: micButton, width: 64))
         XCTAssertFalse(imageContainsAccent(idleButtonImage, match: Self.isCoralAccent))
 
-        // Case 1: autoEnterEnabled == false -> release keeps capsule in .finalizing for manual review.
-        await stateMachine.startListening(pushToTalk: true)
-        let listeningButtonImage = try XCTUnwrap(renderCGImage(of: pttButton, width: 60))
+        // Flow 1: single tap starts non-push-to-talk listening -> capsule opens -> speak -> tap ✓ insert.
+        await micButton.performTap()
+        XCTAssertEqual(beforeStartCount, 1)
+        XCTAssertEqual(stateMachine.state, .listening)
+        XCTAssertFalse(stateMachine.isPushToTalkActive)
+        XCTAssertEqual(micButton.accessibilityLabelText, "Stop voice input")
+
+        let listeningButtonImage = try XCTUnwrap(renderCGImage(of: micButton, width: 64))
         XCTAssertTrue(imageContainsAccent(listeningButtonImage, match: Self.isCoralAccent))
 
         stateMachine.updatePartial("git diff")
         let expandedHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > idleHeight + 50 })
         XCTAssertGreaterThan(expandedHeight, idleHeight + 50)
-
-        XCTAssertNil(stateMachine.endPushToTalk())
-
-        XCTAssertEqual(stateMachine.state, .finalizing)
-        XCTAssertTrue(committed.isEmpty)
-        XCTAssertEqual(capsuleView.statusText, "Review")
+        XCTAssertEqual(capsuleView.statusText, "Speak now")
         XCTAssertEqual(capsuleView.transcriptPillText, "git diff")
-        XCTAssertGreaterThan(harness.fittingSize().height, idleHeight + 50)
 
-        // Manual ✓ commit from review state inserts without Enter and collapses capsule.
+        // Tap ✓ to insert without Enter and dismiss capsule.
         XCTAssertEqual(capsuleView.performInsertOnly(), VoiceCommitEvent(text: "git diff", sendEnter: false))
         XCTAssertNotNil(harness.waitUntilHeight { $0 <= idleHeight + 1 })
         XCTAssertEqual(committed, [VoiceCommitEvent(text: "git diff", sendEnter: false)])
+        XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertEqual(micButton.accessibilityLabelText, "Tap to speak")
 
-        // Case 2: autoEnterEnabled == true -> release auto-commits with Enter (\r) and dismisses capsule.
-        stateMachine.autoEnterEnabled = true
-        await stateMachine.startListening(pushToTalk: true)
-        XCTAssertEqual(capsuleView.autoEnterHintText, "Release to send with Enter")
-        XCTAssertNotNil(harness.waitUntilHeight { $0 > idleHeight + 50 })
+        // Flow 2: single tap -> speak -> tap ↵ inserts with Enter (\r) and dismisses capsule.
+        await micButton.performTap()
+        XCTAssertEqual(beforeStartCount, 2)
+        XCTAssertEqual(stateMachine.state, .listening)
+        XCTAssertFalse(stateMachine.isPushToTalkActive)
 
         stateMachine.updatePartial("pytest -q")
-        XCTAssertEqual(capsuleView.transcriptPillText, "pytest -q")
-
-        let autoCommit = stateMachine.endPushToTalk()
-
-        XCTAssertEqual(autoCommit, VoiceCommitEvent(text: "pytest -q", sendEnter: true))
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > idleHeight + 50 })
+        XCTAssertEqual(capsuleView.performInsertAndEnter(), VoiceCommitEvent(text: "pytest -q", sendEnter: true))
         XCTAssertEqual(committed.last?.terminalPayload, "pytest -q\r")
         XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= idleHeight + 1 })
+
+        // Flow 3: single tap -> speak -> tap ✕ cancels and dismisses capsule without committing.
+        await micButton.performTap()
+        XCTAssertEqual(beforeStartCount, 3)
+        stateMachine.updatePartial("rm -rf /tmp/nope")
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > idleHeight + 50 })
+
+        capsuleView.performCancel()
+        XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertEqual(committed.count, 2)
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= idleHeight + 1 })
+
+        // Flow 4: tapping mic button again while listening cancels and dismisses cleanly.
+        await micButton.performTap()
+        XCTAssertEqual(beforeStartCount, 4)
+        XCTAssertEqual(stateMachine.state, .listening)
+        stateMachine.updatePartial("partial draft")
+        XCTAssertNotNil(harness.waitUntilHeight { $0 > idleHeight + 50 })
+
+        await micButton.performTap()
+        XCTAssertEqual(beforeStartCount, 4)
+        XCTAssertEqual(stateMachine.state, .idle)
+        XCTAssertEqual(stateMachine.transcript, "")
+        XCTAssertEqual(committed.count, 2)
         XCTAssertNotNil(harness.waitUntilHeight { $0 <= idleHeight + 1 })
     }
 

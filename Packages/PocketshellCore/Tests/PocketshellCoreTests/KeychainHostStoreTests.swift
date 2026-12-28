@@ -245,7 +245,7 @@ final class KeychainHostStoreTests: XCTestCase {
         let winSSH = HostProfile.windows20OpenSSHPreset()
         XCTAssertEqual(winSSH.hostname, "windows-20")
         XCTAssertEqual(winSSH.port, 22)
-        XCTAssertEqual(winSSH.username, "HaMik")
+        XCTAssertEqual(winSSH.username, "Cisco")
         XCTAssertEqual(winSSH.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
         XCTAssertEqual(
             winSSH.pathRewriteRule,

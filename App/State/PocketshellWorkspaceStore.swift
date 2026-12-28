@@ -657,11 +657,23 @@ final class PocketshellWorkspaceStore {
 
     // MARK: - Voice & Media
 
-    func startVoiceDictation() {
+    func prepareForVoiceDictation() {
         activeSession?.terminalBridge.dismissKeyboard()
         drawerPanel = .collapsed
+    }
+
+    func startVoiceDictation() {
+        prepareForVoiceDictation()
         Task { @MainActor in
             await voiceStateMachine.startListening(pushToTalk: false)
+        }
+    }
+
+    func toggleVoiceDictation() {
+        if voiceStateMachine.state.isActive {
+            voiceStateMachine.cancel()
+        } else {
+            startVoiceDictation()
         }
     }
 

@@ -1,0 +1,368 @@
+import CoreGraphics
+import Foundation
+import XCTest
+@testable import PocketshellCore
+
+#if canImport(UIKit)
+import SwiftTerm
+import UIKit
+
+private final class RecordingTerminalViewDelegate: NSObject, TerminalViewDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var payloads: [String] = []
+
+    var sentPayloads: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return payloads
+    }
+
+    func clearPayloads() {
+        lock.lock()
+        defer { lock.unlock() }
+        payloads.removeAll()
+    }
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {}
+    func setTerminalTitle(source: TerminalView, title: String) {}
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        let text = String(decoding: data, as: UTF8.self)
+        lock.lock()
+        payloads.append(text)
+        lock.unlock()
+    }
+    func scrolled(source: TerminalView, position: Double) {}
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
+    func bell(source: TerminalView) {}
+    func clipboardCopy(source: TerminalView, content: Data) {}
+    func iTermContent(source: TerminalView, content: ArraySlice<UInt8>) {}
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+}
+#endif
+
+final class TerminalScrollEngineTests: XCTestCase {
+    // MARK: - TerminalScrollMode
+
+    func testScrollModeResolutionMatrix() {
+        XCTAssertEqual(
+            TerminalScrollMode.resolve(
+                allowMouseReporting: true,
+                isMouseReportingEnabled: false,
+                isAlternateBuffer: false
+            ),
+            .normalScrollback
+        )
+        XCTAssertEqual(
+            TerminalScrollMode.resolve(
+                allowMouseReporting: true,
+                isMouseReportingEnabled: true,
+                isAlternateBuffer: true
+            ),
+            .mouseWheelReporting
+        )
+        XCTAssertEqual(
+            TerminalScrollMode.resolve(
+                allowMouseReporting: true,
+                isMouseReportingEnabled: true,
+                isAlternateBuffer: false
+            ),
+            .mouseWheelReporting
+        )
+        XCTAssertEqual(
+            TerminalScrollMode.resolve(
+                allowMouseReporting: true,
+                isMouseReportingEnabled: false,
+                isAlternateBuffer: true
+            ),
+            .alternateScreenArrows
+        )
+        XCTAssertEqual(
+            TerminalScrollMode.resolve(
+                allowMouseReporting: false,
+                isMouseReportingEnabled: true,
+                isAlternateBuffer: true
+            ),
+            .alternateScreenArrows
+        )
+        XCTAssertEqual(
+            TerminalScrollMode.resolve(
+                allowMouseReporting: false,
+                isMouseReportingEnabled: true,
+                isAlternateBuffer: false
+            ),
+            .normalScrollback
+        )
+
+        XCTAssertFalse(TerminalScrollMode.normalScrollback.isRemoteScroll)
+        XCTAssertTrue(TerminalScrollMode.mouseWheelReporting.isRemoteScroll)
+        XCTAssertTrue(TerminalScrollMode.alternateScreenArrows.isRemoteScroll)
+    }
+
+    // MARK: - TerminalWheelScrollAccumulator
+
+    func testWheelAccumulatorNaturalSwipeDirectionAndFractionalRemainder() {
+        var accumulator = TerminalWheelScrollAccumulator(maxStepsPerEvent: 4)
+
+        // Small sub-step movements accumulate until crossing stepPoints.
+        XCTAssertEqual(accumulator.consume(deltaY: 8, stepPoints: 20), [])
+        XCTAssertEqual(accumulator.consume(deltaY: 8, stepPoints: 20), [])
+        // Finger swiping DOWN (deltaY > 0) scrolls UP toward older content.
+        XCTAssertEqual(accumulator.consume(deltaY: 8, stepPoints: 20), [.up])
+        XCTAssertEqual(accumulator.remainderPoints, 4, accuracy: 0.0001)
+
+        // Direction reversal drops opposing remainder immediately.
+        XCTAssertEqual(accumulator.consume(deltaY: -22, stepPoints: 20), [.down])
+        XCTAssertEqual(accumulator.remainderPoints, -2, accuracy: 0.0001)
+
+        // Fast fling is capped to maxStepsPerEvent and clears excess remainder.
+        XCTAssertEqual(
+            accumulator.consume(deltaY: 250, stepPoints: 20),
+            [.up, .up, .up, .up]
+        )
+        XCTAssertEqual(accumulator.remainderPoints, 0, accuracy: 0.0001)
+
+        // Invalid / zero deltas emit nothing.
+        XCTAssertEqual(accumulator.consume(deltaY: 0, stepPoints: 20), [])
+        XCTAssertEqual(accumulator.consume(deltaY: .nan, stepPoints: 20), [])
+        XCTAssertEqual(accumulator.consume(deltaY: 40, stepPoints: 0), [])
+
+        accumulator.reset()
+        XCTAssertEqual(accumulator.remainderPoints, 0)
+    }
+
+    // MARK: - TerminalScrollEncoder
+
+    func testWheelAndAlternateArrowEncodingAndCoordinateClamping() {
+        XCTAssertEqual(TerminalScrollEncoder.mouseWheelButton(for: .up), 4)
+        XCTAssertEqual(TerminalScrollEncoder.mouseWheelButton(for: .down), 5)
+
+        XCTAssertEqual(
+            TerminalScrollEncoder.sgrMouseWheelSequence(direction: .up, col: 0, row: 0),
+            "\u{1B}[<64;1;1M"
+        )
+        XCTAssertEqual(
+            TerminalScrollEncoder.sgrMouseWheelSequence(direction: .down, col: 19, row: 9),
+            "\u{1B}[<65;20;10M"
+        )
+        XCTAssertEqual(
+            TerminalScrollEncoder.sgrMouseWheelSequence(direction: .up, col: -5, row: -2),
+            "\u{1B}[<64;1;1M"
+        )
+
+        XCTAssertEqual(
+            TerminalScrollEncoder.alternateScrollArrowSequence(direction: .up, applicationCursor: false),
+            "\u{1B}[A"
+        )
+        XCTAssertEqual(
+            TerminalScrollEncoder.alternateScrollArrowSequence(direction: .down, applicationCursor: false),
+            "\u{1B}[B"
+        )
+        XCTAssertEqual(
+            TerminalScrollEncoder.alternateScrollArrowSequence(direction: .up, applicationCursor: true),
+            "\u{1B}OA"
+        )
+        XCTAssertEqual(
+            TerminalScrollEncoder.alternateScrollArrowSequence(direction: .down, applicationCursor: true),
+            "\u{1B}OB"
+        )
+
+        // Bounds with non-zero origin (scrolled UIScrollView) still maps to 0..<rows viewport coords.
+        let bounds = CGRect(x: 0, y: 400, width: 320, height: 480)
+        let cellSize = CGSize(width: 8, height: 20)
+        let mid = TerminalScrollEncoder.clampedGridCoordinate(
+            point: CGPoint(x: 84, y: 465),
+            bounds: bounds,
+            cellSize: cellSize,
+            cols: 40,
+            rows: 24
+        )
+        XCTAssertEqual(mid.col, 10)
+        XCTAssertEqual(mid.row, 3)
+
+        let clampedLow = TerminalScrollEncoder.clampedGridCoordinate(
+            point: CGPoint(x: -10, y: 350),
+            bounds: bounds,
+            cellSize: cellSize,
+            cols: 40,
+            rows: 24
+        )
+        XCTAssertEqual(clampedLow.col, 0)
+        XCTAssertEqual(clampedLow.row, 0)
+
+        let clampedHigh = TerminalScrollEncoder.clampedGridCoordinate(
+            point: CGPoint(x: 900, y: 1200),
+            bounds: bounds,
+            cellSize: cellSize,
+            cols: 40,
+            rows: 24
+        )
+        XCTAssertEqual(clampedHigh.col, 39)
+        XCTAssertEqual(clampedHigh.row, 23)
+    }
+
+    func testVerticalWheelPanDominancePredicate() {
+        XCTAssertTrue(
+            TerminalScrollEncoder.shouldBeginVerticalWheelPan(
+                translation: CGPoint(x: 2, y: 18),
+                velocity: CGPoint(x: 15, y: 200)
+            )
+        )
+        XCTAssertFalse(
+            TerminalScrollEncoder.shouldBeginVerticalWheelPan(
+                translation: CGPoint(x: 24, y: 4),
+                velocity: CGPoint(x: 220, y: 30)
+            )
+        )
+        XCTAssertTrue(
+            TerminalScrollEncoder.shouldBeginVerticalWheelPan(
+                translation: CGPoint(x: 0, y: -12),
+                velocity: .zero
+            )
+        )
+        XCTAssertFalse(
+            TerminalScrollEncoder.shouldBeginVerticalWheelPan(
+                translation: .zero,
+                velocity: .zero
+            )
+        )
+    }
+
+    func testScrollStateVisibilityAndApproximateEquality() {
+        let idle = TerminalScrollState.idle
+        XCTAssertFalse(idle.isScrollbarVisible)
+
+        let scrollable = TerminalScrollState(
+            mode: .normalScrollback,
+            position: 0.5,
+            thumbProportion: 0.2,
+            canScroll: true
+        )
+        XCTAssertTrue(scrollable.isScrollbarVisible)
+
+        let jittered = TerminalScrollState(
+            mode: .normalScrollback,
+            position: 0.5001,
+            thumbProportion: 0.2005,
+            canScroll: true
+        )
+        XCTAssertTrue(scrollable.isApproximatelyEqual(to: jittered))
+
+        let moved = TerminalScrollState(
+            mode: .normalScrollback,
+            position: 0.55,
+            thumbProportion: 0.2,
+            canScroll: true
+        )
+        XCTAssertFalse(scrollable.isApproximatelyEqual(to: moved))
+
+        let remoteTUI = TerminalScrollState(
+            mode: .mouseWheelReporting,
+            position: 1.0,
+            thumbProportion: 0.25,
+            canScroll: false
+        )
+        XCTAssertTrue(remoteTUI.isScrollbarVisible)
+    }
+
+    // MARK: - Live PocketshellTerminalView + TerminalViewBridge Integration (iOS)
+
+    #if canImport(UIKit)
+    @MainActor
+    func testPocketshellTerminalViewBlocksDragSelectionAndRoutesMouseWheelAndAlternateArrows() async throws {
+        let font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let options = TerminalOptions(termName: "xterm-256color", scrollback: 500)
+        let view = PocketshellTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 360, height: 320),
+            font: font,
+            options: options
+        )
+        view.allowMouseReporting = true
+        let delegate = RecordingTerminalViewDelegate()
+        view.terminalDelegate = delegate
+
+        let bridge = TerminalViewBridge()
+        bridge.attach(view)
+        view.layoutIfNeeded()
+
+        // Built-in 0.7s long-press context menu recognizer must be disabled to prevent accidental
+        // Select/Copy/Paste popups while scrolling or using HoldArrowTrackpadOverlay.
+        let longPressRecognizers = (view.gestureRecognizers ?? []).compactMap { $0 as? UILongPressGestureRecognizer }
+        XCTAssertTrue(longPressRecognizers.allSatisfy { !$0.isEnabled })
+
+        // Attempting to add an external UIPanGestureRecognizer (like SwiftTerm's panMouseGesture
+        // or panSelectionGesture) must be blocked while preserving wheelScrollPanGesture.
+        let roguePan = UIPanGestureRecognizer()
+        view.addGestureRecognizer(roguePan)
+        XCTAssertFalse((view.gestureRecognizers ?? []).contains(where: { $0 === roguePan }))
+        XCTAssertNotNil(view.wheelScrollPanGesture)
+
+        // 1. Normal scrollback mode: feed 120 lines and verify scrollbar scrubbing.
+        let lines = (1...120).map { "line-\($0)\r\n" }.joined()
+        bridge.feed(lines)
+        bridge.refreshScrollState()
+        XCTAssertEqual(bridge.scrollState.mode, .normalScrollback)
+        XCTAssertTrue(bridge.scrollState.canScroll)
+        XCTAssertTrue(view.isScrollEnabled)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, false)
+
+        bridge.scroll(toPosition: 0.0)
+        XCTAssertEqual(bridge.scrollState.position, 0.0, accuracy: 0.01)
+        XCTAssertEqual(view.scrollPosition, 0.0, accuracy: 0.01)
+
+        bridge.scroll(toPosition: 0.998) // Near-bottom snaps cleanly to 1.0
+        XCTAssertEqual(bridge.scrollState.position, 1.0, accuracy: 0.001)
+        XCTAssertEqual(view.scrollPosition, 1.0, accuracy: 0.01)
+
+        // 2. Mouse reporting + SGR encoding (e.g., tmux / herdr / agy):
+        // CSI ? 1049 h (alt screen) + CSI ? 1000 h (VT200 mouse) + CSI ? 1006 h (SGR mouse)
+        bridge.feed("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1006h")
+        bridge.refreshScrollState()
+        XCTAssertEqual(bridge.scrollState.mode, .mouseWheelReporting)
+        XCTAssertFalse(view.isScrollEnabled)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
+
+        // Verify no panMouseGesture was installed by SwiftTerm.
+        let plainPans = (view.gestureRecognizers ?? []).filter { type(of: $0) == UIPanGestureRecognizer.self }
+        XCTAssertEqual(plainPans.count, 1)
+        XCTAssertTrue(plainPans.first === view.wheelScrollPanGesture)
+
+        delegate.clearPayloads()
+        bridge.sendRemoteScroll(direction: .up, steps: 2)
+        bridge.sendRemoteScroll(direction: .down, steps: 1)
+
+        let wheelPayloads = delegate.sentPayloads
+        XCTAssertEqual(wheelPayloads.count, 3)
+        XCTAssertTrue(wheelPayloads[0].hasPrefix("\u{1B}[<64;"))
+        XCTAssertTrue(wheelPayloads[0].hasSuffix("M"))
+        XCTAssertTrue(wheelPayloads[1].hasPrefix("\u{1B}[<64;"))
+        XCTAssertTrue(wheelPayloads[2].hasPrefix("\u{1B}[<65;"))
+        XCTAssertTrue(wheelPayloads[2].hasSuffix("M"))
+
+        // 3. Alternate screen without mouse reporting (e.g., less / man):
+        // Disable mouse reporting (CSI ? 1000 l), stay in alternate screen.
+        bridge.feed("\u{1B}[?1000l")
+        bridge.refreshScrollState()
+        XCTAssertEqual(bridge.scrollState.mode, .alternateScreenArrows)
+
+        delegate.clearPayloads()
+        bridge.sendRemoteScroll(direction: .up, steps: 1)
+        bridge.sendRemoteScroll(direction: .down, steps: 1)
+        XCTAssertEqual(delegate.sentPayloads, ["\u{1B}[A", "\u{1B}[B"])
+
+        // Enable application cursor keys (DECCKM: CSI ? 1 h) -> emits SS3 arrows.
+        bridge.feed("\u{1B}[?1h")
+        delegate.clearPayloads()
+        bridge.sendRemoteScroll(direction: .up, steps: 1)
+        bridge.sendRemoteScroll(direction: .down, steps: 1)
+        XCTAssertEqual(delegate.sentPayloads, ["\u{1B}OA", "\u{1B}OB"])
+
+        // 4. Exit alternate screen -> cleanly restores normal scrollback mode.
+        bridge.feed("\u{1B}[?1l\u{1B}[?1049l")
+        bridge.refreshScrollState()
+        XCTAssertEqual(bridge.scrollState.mode, .normalScrollback)
+        XCTAssertTrue(view.isScrollEnabled)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, false)
+    }
+    #endif
+}

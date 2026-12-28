@@ -13,6 +13,7 @@ public struct HoldArrowTrackpadOverlay: View {
     private let isEnabled: Bool
     private let hapticsEnabled: Bool
     private let excludedBottomRightSize: CGSize
+    private let excludedTrailingWidth: CGFloat
     private let onArrow: (ArrowDirection) -> Void
 
     @State private var isTrackpadActive = false
@@ -25,6 +26,7 @@ public struct HoldArrowTrackpadOverlay: View {
         isEnabled: Bool = true,
         hapticsEnabled: Bool = true,
         excludedBottomRightSize: CGSize = CGSize(width: 92, height: 92),
+        excludedTrailingWidth: CGFloat = 0,
         onArrow: @escaping (ArrowDirection) -> Void
     ) {
         self.holdDuration = holdDuration
@@ -32,7 +34,37 @@ public struct HoldArrowTrackpadOverlay: View {
         self.isEnabled = isEnabled
         self.hapticsEnabled = hapticsEnabled
         self.excludedBottomRightSize = excludedBottomRightSize
+        self.excludedTrailingWidth = excludedTrailingWidth
         self.onArrow = onArrow
+    }
+
+    /// Determines whether a touch at `location` inside `bounds` may initiate the arrow trackpad,
+    /// excluding the bottom-right `CommandDial` puck and right-edge draggable scrollbar strip.
+    public nonisolated static func shouldAcceptTouch(
+        at location: CGPoint,
+        in bounds: CGRect,
+        excludedBottomRightSize: CGSize,
+        excludedTrailingWidth: CGFloat
+    ) -> Bool {
+        guard !bounds.isEmpty, bounds.contains(location) else { return false }
+
+        if excludedTrailingWidth > 0, location.x >= bounds.maxX - excludedTrailingWidth {
+            return false
+        }
+
+        if excludedBottomRightSize.width > 0 && excludedBottomRightSize.height > 0 {
+            let puckExclusionRect = CGRect(
+                x: bounds.maxX - excludedBottomRightSize.width,
+                y: bounds.maxY - excludedBottomRightSize.height,
+                width: excludedBottomRightSize.width,
+                height: excludedBottomRightSize.height
+            )
+            if puckExclusionRect.contains(location) {
+                return false
+            }
+        }
+
+        return true
     }
 
     public var body: some View {
@@ -43,6 +75,7 @@ public struct HoldArrowTrackpadOverlay: View {
                 isEnabled: isEnabled,
                 hapticsEnabled: hapticsEnabled,
                 excludedBottomRightSize: excludedBottomRightSize,
+                excludedTrailingWidth: excludedTrailingWidth,
                 onStateChange: { active, direction, count in
                     withAnimation(.easeOut(duration: 0.14)) {
                         isTrackpadActive = active
@@ -154,6 +187,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
     let isEnabled: Bool
     let hapticsEnabled: Bool
     let excludedBottomRightSize: CGSize
+    let excludedTrailingWidth: CGFloat
     let onStateChange: @MainActor (Bool, ArrowDirection?, Int) -> Void
     let onArrow: (ArrowDirection) -> Void
 
@@ -162,6 +196,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             stepPoints: stepPoints,
             hapticsEnabled: hapticsEnabled,
             excludedBottomRightSize: excludedBottomRightSize,
+            excludedTrailingWidth: excludedTrailingWidth,
             onStateChange: onStateChange,
             onArrow: onArrow
         )
@@ -181,6 +216,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             isEnabled: isEnabled,
             hapticsEnabled: hapticsEnabled,
             excludedBottomRightSize: excludedBottomRightSize,
+            excludedTrailingWidth: excludedTrailingWidth,
             onStateChange: onStateChange,
             onArrow: onArrow
         )
@@ -195,6 +231,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             isEnabled: isEnabled,
             hapticsEnabled: hapticsEnabled,
             excludedBottomRightSize: excludedBottomRightSize,
+            excludedTrailingWidth: excludedTrailingWidth,
             onStateChange: onStateChange,
             onArrow: onArrow
         )
@@ -258,6 +295,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         private var engine: ArrowTrackpadEngine
         private var hapticsEnabled: Bool
         private var excludedBottomRightSize: CGSize
+        private var excludedTrailingWidth: CGFloat
         private var onStateChange: @MainActor (Bool, ArrowDirection?, Int) -> Void
         private var onArrow: (ArrowDirection) -> Void
 
@@ -280,12 +318,14 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             stepPoints: Double,
             hapticsEnabled: Bool,
             excludedBottomRightSize: CGSize,
+            excludedTrailingWidth: CGFloat,
             onStateChange: @escaping @MainActor (Bool, ArrowDirection?, Int) -> Void,
             onArrow: @escaping (ArrowDirection) -> Void
         ) {
             self.engine = ArrowTrackpadEngine(stepPoints: stepPoints)
             self.hapticsEnabled = hapticsEnabled
             self.excludedBottomRightSize = excludedBottomRightSize
+            self.excludedTrailingWidth = excludedTrailingWidth
             self.onStateChange = onStateChange
             self.onArrow = onArrow
             super.init()
@@ -297,6 +337,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             isEnabled: Bool,
             hapticsEnabled: Bool,
             excludedBottomRightSize: CGSize,
+            excludedTrailingWidth: CGFloat,
             onStateChange: @escaping @MainActor (Bool, ArrowDirection?, Int) -> Void,
             onArrow: @escaping (ArrowDirection) -> Void
         ) {
@@ -306,6 +347,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             engine.stepPoints = stepPoints
             self.hapticsEnabled = hapticsEnabled
             self.excludedBottomRightSize = excludedBottomRightSize
+            self.excludedTrailingWidth = excludedTrailingWidth
             self.onStateChange = onStateChange
             self.onArrow = onArrow
             longPressRecognizer.minimumPressDuration = max(0.12, holdDuration)
@@ -410,26 +452,16 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
             guard let overlayView = passthroughView,
                   overlayView.window != nil,
-                  !overlayView.isHidden,
-                  !overlayView.bounds.isEmpty else {
+                  !overlayView.isHidden else {
                 return false
             }
             let location = touch.location(in: overlayView)
-            guard overlayView.bounds.contains(location) else { return false }
-
-            // Avoid competing with the floating bottom-right CommandDial puck.
-            if excludedBottomRightSize.width > 0 && excludedBottomRightSize.height > 0 {
-                let puckExclusionRect = CGRect(
-                    x: overlayView.bounds.maxX - excludedBottomRightSize.width,
-                    y: overlayView.bounds.maxY - excludedBottomRightSize.height,
-                    width: excludedBottomRightSize.width,
-                    height: excludedBottomRightSize.height
-                )
-                if puckExclusionRect.contains(location) {
-                    return false
-                }
-            }
-            return true
+            return HoldArrowTrackpadOverlay.shouldAcceptTouch(
+                at: location,
+                in: overlayView.bounds,
+                excludedBottomRightSize: excludedBottomRightSize,
+                excludedTrailingWidth: excludedTrailingWidth
+            )
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

@@ -128,8 +128,13 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let transport = try XCTUnwrap(harness.transportsBySession()[session.id])
         transport.clearSentPayloads()
 
-        // 1. Insert without Enter (`✓`)
-        await store.voiceStateMachine.startListening(pushToTalk: false)
+        // 1. Tap-to-speak toggle starts non-push-to-talk listening, collapses drawer, and inserts without Enter (`✓`)
+        store.drawerPanel = .snippets
+        store.toggleVoiceDictation()
+        let startedListening = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedListening)
+        XCTAssertFalse(store.voiceStateMachine.isPushToTalkActive)
+        XCTAssertEqual(store.drawerPanel, .collapsed)
         XCTAssertTrue(store.isVoiceOverlayPresented)
         store.voiceStateMachine.updatePartial("git status")
         _ = store.voiceStateMachine.commitInsertOnly()
@@ -138,36 +143,41 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertTrue(gotInsertOnly)
         XCTAssertFalse(store.isVoiceOverlayPresented)
 
-        // 2. Insert + Enter (`↵`)
+        // 2. Tap-to-speak -> Insert + Enter (`↵`)
         transport.clearSentPayloads()
-        await store.voiceStateMachine.startListening(pushToTalk: false)
+        store.toggleVoiceDictation()
+        let startedSecond = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedSecond)
+        XCTAssertFalse(store.voiceStateMachine.isPushToTalkActive)
         store.voiceStateMachine.updateFinal("fm --version")
         _ = store.voiceStateMachine.commitInsertAndEnter()
 
         let gotInsertEnter = await waitUntil { transport.sentBytesConcatenated == "fm --version\r" }
         XCTAssertTrue(gotInsertEnter)
+        XCTAssertFalse(store.isVoiceOverlayPresented)
 
         // 3. Cancel (`✕`) sends nothing
         transport.clearSentPayloads()
-        await store.voiceStateMachine.startListening(pushToTalk: false)
+        store.toggleVoiceDictation()
+        let startedThird = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedThird)
         store.voiceStateMachine.updatePartial("rm -rf /")
         store.voiceStateMachine.cancel()
         try? await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(transport.sentBytesConcatenated, "")
         XCTAssertFalse(store.isVoiceOverlayPresented)
 
-        // 4. Push-to-talk with autoEnterEnabled commits + Enter on release
-        var updatedSettings = store.settings
-        updatedSettings.voiceAutoEnter = true
-        store.applyUpdatedSettings(updatedSettings)
-        XCTAssertTrue(store.voiceStateMachine.autoEnterEnabled)
-
-        await store.voiceStateMachine.startListening(pushToTalk: true)
-        store.voiceStateMachine.updatePartial("uptime")
-        _ = store.voiceStateMachine.endPushToTalk()
-
-        let gotPTT = await waitUntil { transport.sentBytesConcatenated == "uptime\r" }
-        XCTAssertTrue(gotPTT)
+        // 4. Tapping voice toggle again while listening cancels and dismisses cleanly
+        transport.clearSentPayloads()
+        store.toggleVoiceDictation()
+        let startedFourth = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedFourth)
+        store.voiceStateMachine.updatePartial("discard me")
+        store.toggleVoiceDictation()
+        XCTAssertEqual(store.voiceStateMachine.state, .idle)
+        XCTAssertFalse(store.isVoiceOverlayPresented)
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(transport.sentBytesConcatenated, "")
 
         // 5. Permission error keeps voice overlay visible so user sees error banner
         harness.voiceBackend.setPermission(.microphoneDenied)
@@ -186,8 +196,14 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let store = harness.store
         store.loadInitialHosts()
 
-        // Host 1 is windows-20 (WinSSH) with C:/Users/HaMik/ -> /mnt/c/Users/HaMik/ rewrite
+        // Host 1 is windows-20 (WinSSH) authenticating as Cisco with C:/Users/HaMik/ -> /mnt/c/Users/HaMik/ rewrite
         let winHost = store.hosts[1]
+        XCTAssertEqual(winHost.username, "Cisco")
+        XCTAssertEqual(winHost.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
+        XCTAssertEqual(
+            winHost.pathRewriteRule,
+            PathRewriteRule(sftpPrefix: "C:/Users/HaMik/", ptyPrefix: "/mnt/c/Users/HaMik/")
+        )
         let macHost = store.hosts[2]
 
         let winSession = try XCTUnwrap(store.openSession(for: winHost))

@@ -42,8 +42,11 @@ final class SnippetAndHostModelTests: XCTestCase {
         let winSSHDraft = HostPreset.windows20WinSSH.makeDraft()
         XCTAssertTrue(winSSHDraft.isValid)
         XCTAssertEqual(winSSHDraft.resolvedPort, 22)
+        XCTAssertEqual(winSSHDraft.username, "Cisco")
+        XCTAssertEqual(winSSHDraft.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
         XCTAssertEqual(winSSHDraft.sftpRewriteSourcePrefix, "C:/Users/HaMik")
         XCTAssertEqual(winSSHDraft.sftpRewriteTargetPrefix, "/mnt/c/Users/HaMik")
+        XCTAssertEqual(winSSHDraft.toHostCardModel().addressDisplay, "Cisco@windows-20:22")
 
         let macDraft = HostPreset.macbook20.makeDraft()
         XCTAssertTrue(macDraft.isValid)

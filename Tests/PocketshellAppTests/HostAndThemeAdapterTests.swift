@@ -15,7 +15,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
             name: "windows-20 (WinSSH)",
             hostname: "windows-20",
             port: 22,
-            username: "HaMik",
+            username: "Cisco",
             authMethod: .generatedEd25519(keyID: "k-winssh"),
             startupCommand: "fm",
             remoteUploadDirectory: "C:/Users/HaMik/.term-uploads",
@@ -32,7 +32,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
         XCTAssertEqual(card.name, "windows-20 (WinSSH)")
         XCTAssertEqual(card.hostname, "windows-20")
         XCTAssertEqual(card.port, 22)
-        XCTAssertEqual(card.username, "HaMik")
+        XCTAssertEqual(card.username, "Cisco")
         XCTAssertEqual(card.authKind, .generatedEd25519)
         XCTAssertEqual(card.startupCommand, "fm")
         XCTAssertEqual(card.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")

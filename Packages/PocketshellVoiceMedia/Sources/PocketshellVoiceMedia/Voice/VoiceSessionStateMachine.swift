@@ -163,6 +163,17 @@ public final class VoiceSessionStateMachine {
         }
     }
 
+    /// Toggles hands-free (non-push-to-talk) voice dictation:
+    /// - When idle or showing an error, starts listening (`pushToTalk: false`).
+    /// - When already active (`.requestingPermission`, `.listening`, `.finalizing`), cancels and dismisses cleanly.
+    public func toggleListening() async {
+        if state.isActive {
+            cancel()
+        } else {
+            await startListening(pushToTalk: false)
+        }
+    }
+
     /// Updates the live partial transcript while listening or finalizing.
     /// Ignores empty or whitespace-only updates while finalizing once a committable transcript exists.
     public func updatePartial(_ text: String) {

@@ -67,7 +67,7 @@ public struct HostProfile: Identifiable, Codable, Hashable, Sendable {
         )
     }
 
-    /// Windows OpenSSH fallback (`HaMik@windows-20:22`, SFTP upload to Windows path with `/mnt/c` PTY rewrite).
+    /// Windows OpenSSH fallback (`Cisco@windows-20:22`, SFTP upload to Windows path with `/mnt/c` PTY rewrite).
     public static func windows20OpenSSHPreset(
         id: UUID = UUID(),
         authMethod: AuthMethod = .generatedEd25519(keyID: "preset-windows-20-winssh")
@@ -77,7 +77,7 @@ public struct HostProfile: Identifiable, Codable, Hashable, Sendable {
             name: "windows-20 (WinSSH)",
             hostname: "windows-20",
             port: 22,
-            username: "HaMik",
+            username: "Cisco",
             authMethod: authMethod,
             startupCommand: nil,
             remoteUploadDirectory: "C:/Users/HaMik/.term-uploads",
