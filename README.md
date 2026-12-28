@@ -9,13 +9,13 @@ Personal sideloaded iOS 17+ SSH terminal app built with Swift 6, SwiftUI, [Swift
   - `HostEditorView` wired to `KeychainHostStore` with Tailscale quick presets (`windows-20 WSL2 :2222`, `windows-20 WinSSH :22`, `macbook-20 :22`), on-device Ed25519 keypair generation with 1-tap OpenSSH public key copy, PEM/OpenSSH private key import, password auth, startup commands (such as `fm`), terminal theme swatches, and optional SFTP-to-PTY path rewrite rules (e.g. `C:/Users/HaMik/` → `/mnt/c/Users/HaMik/` or `~/.term-uploads/` → `/mnt/c/Users/HaMik/.term-uploads/`).
   - LiveContainer-compatible Keychain storage using standard `kSecClassGenericPassword` (no custom Keychain Access Group entitlement or App Extensions).
 - **Hybrid Terminal Workspace & Multi-Session Tabs**:
-  - Native `SwiftTerm` VT100/`xterm-256color` truecolor terminal with UTF-8, mouse reporting, 5,000-line scrollback, and bidirectional pinch-to-zoom ↔ Settings font-size persistence.
+  - Native `SwiftTerm` VT100/`xterm-256color` truecolor terminal with UTF-8, mouse reporting, 5,000-line scrollback, smooth single-finger vertical scrolling (normal scrollback plus mouse-wheel / alternate-screen arrow translation for `tmux`/`herdr`/`agy` without accidental drag-selection), a finger-friendly right-edge draggable scrollbar (`TerminalScrollbarOverlay`), and bidirectional pinch-to-zoom ↔ Settings font-size persistence.
   - Concurrent multi-session tabs (`SessionTabStripView` auto-hides when `<= 1` tab is open), per-tab unread output indicators, foreground auto-reconnect (`scenePhase == .active`), and queued Trust-On-First-Use (TOFU) `known_hosts` verification and mismatch alerts.
-  - Floating bottom-right radial `CommandDialView` (`Voice`, `Tmux`, `Input` — Image/Paste/Snippets, `Common keys` — `Esc`/`Tab`/`Shift+Tab`/`Ctrl+C`/`Ctrl+D`/`Ctrl+Z`/`Enter`, `Keyboard`), press-and-hold `HoldArrowTrackpadOverlay` emitting ANSI arrow keys, collapsible `ExtraKeysDrawerView` with sticky `Ctrl`/`Alt` xterm CSI modifiers and searchable custom snippets, and `URLConfirmationSheet` for multi-line wrapped `http://`/`https://` and OSC 8 links (never auto-opens Safari).
+  - Floating bottom-right radial `CommandDialView` (`Voice`, `Tmux`, `Input` — Image/Paste/Snippets, `Common keys` — `Esc`/`Tab`/`Shift+Tab`/`Ctrl+C`/`Ctrl+D`/`Ctrl+Z`/`Enter`, `Keyboard`), press-and-hold `HoldArrowTrackpadOverlay` emitting ANSI arrow keys, collapsible `ExtraKeysDrawerView` (sole keyboard accessory bar, hiding SwiftTerm's built-in bar) with sticky `Ctrl`/`Alt` xterm CSI modifiers and searchable custom snippets, and `URLConfirmationSheet` for soft-wrapped, TUI-wrapped, and OSC 8 `http://`/`https://` links (never auto-opens Safari).
 - **On-Device Voice Control**:
-  - Offline `SFSpeechRecognizer` (`requiresOnDeviceRecognition = true`) + `AVAudioEngine` via `AppleSpeechVoiceEngine`, `VoiceSessionStateMachine`, `VoiceCapsuleView` (`✕` cancel, coral live waveform, `✓` insert without Enter, mint `↵` insert + Enter `\r`), and `VoicePushToTalkButton` (hold-to-dictate with optional Auto-Enter on release).
+  - Offline `SFSpeechRecognizer` (`requiresOnDeviceRecognition = true`) + `AVAudioEngine` via `AppleSpeechVoiceEngine`, `VoiceSessionStateMachine`, `VoiceCapsuleView` (`✕` cancel, coral live waveform, `✓` insert without Enter, mint `↵` insert + Enter `\r`), and single-tap hands-free `VoicePushToTalkButton` (tap once to speak, then tap `✓`, `↵`, or `✕` to finish; auto-hides while `ExtraKeysDrawerView` is visible).
 - **1-Tap SFTP Image Upload**:
-  - `MediaIntakeSheet` (Photo Library, Camera, and automatic Clipboard image detection) converts HEIC/PNG/JPEG to EXIF-preserving upright JPEG (stripping GPS/IPTC), streams over the active `CitadelSSHClient` SFTP channel with live progress and explicit coral error surfacing (`UploadProgressBanner`), applies optional Windows-to-WSL2 or tilde prefix rewrites (`RemotePathFormatter`), POSIX-escapes the remote path with trailing space, and injects it directly into the initiating tab's PTY.
+  - `MediaIntakeSheet` (multi-photo Photo Library selection up to 10 images at once, Camera, and automatic Clipboard image detection) converts HEIC/PNG/JPEG to EXIF-preserving upright JPEG (stripping GPS/IPTC), streams over the active `CitadelSSHClient` SFTP channel with live single or batch progress (`Uploading 2 of 3`) and explicit coral error surfacing (`UploadProgressBanner`), applies optional Windows-to-WSL2 or tilde prefix rewrites (`RemotePathFormatter`), POSIX-escapes all uploaded remote paths separated by spaces with a trailing space, and injects them directly into the initiating tab's PTY.
 
 ## Architecture
 
@@ -50,7 +50,7 @@ App/ (Pocketshell composition root)
 Seeded automatically on first launch:
 
 - `windows-20 (WSL2)` — `cisco@windows-20:2222`, startup command `fm`, remote upload directory `/home/cisco/.term-uploads`
-- `windows-20 (WinSSH)` — `HaMik@windows-20:22`, remote upload directory `C:/Users/HaMik/.term-uploads`, path rewrite `C:/Users/HaMik/` → `/mnt/c/Users/HaMik/`
+- `windows-20 (WinSSH)` — `Cisco@windows-20:22`, remote upload directory `C:/Users/HaMik/.term-uploads`, path rewrite `C:/Users/HaMik/` → `/mnt/c/Users/HaMik/`
 - `macbook-20` — `cisco@macbook-20:22`, remote upload directory `~/.term-uploads`
 
 ## Build, Test & Package (macOS / CI)

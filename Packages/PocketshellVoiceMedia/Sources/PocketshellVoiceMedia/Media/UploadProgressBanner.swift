@@ -34,15 +34,16 @@ public struct UploadProgressBanner: View {
     }
 
     internal var accessibilitySummary: String? {
+        let batch = coordinator.batchProgress
         switch coordinator.state {
         case .idle:
             return nil
         case .converting:
-            return "Preparing EXIF-safe JPEG…"
+            return Self.convertingText(batch: batch)
         case let .uploading(progress, filename):
-            return Self.uploadingAccessibilityLabel(filename: filename, progress: progress)
+            return Self.uploadingAccessibilityLabel(filename: filename, progress: progress, batch: batch)
         case .succeeded:
-            return "Image uploaded & path inserted"
+            return Self.succeededHeadline(batch: batch)
         case let .failed(message):
             return Self.failedAccessibilityLabel(message: message)
         }
@@ -57,9 +58,44 @@ public struct UploadProgressBanner: View {
         return min(max(progress, 0), 1)
     }
 
-    private static func uploadingAccessibilityLabel(filename: String, progress: Double) -> String {
+    private static func convertingText(batch: MediaUploadBatchProgress?) -> String {
+        if let batch, batch.isMultiItem {
+            return "Preparing \(batch.currentIndex) of \(batch.totalCount)…"
+        }
+        return "Preparing EXIF-safe JPEG…"
+    }
+
+    private static func uploadingDisplayTitle(filename: String, batch: MediaUploadBatchProgress?) -> String {
+        if let batch, batch.isMultiItem {
+            return "Uploading \(batch.currentIndex) of \(batch.totalCount) · \(filename)"
+        }
+        return filename
+    }
+
+    private static func uploadingAccessibilityLabel(
+        filename: String,
+        progress: Double,
+        batch: MediaUploadBatchProgress?
+    ) -> String {
         let percent = Int((clampedProgress(progress) * 100).rounded())
+        if let batch, batch.isMultiItem {
+            return "Uploading \(batch.currentIndex) of \(batch.totalCount), \(filename), \(percent) percent"
+        }
         return "Uploading \(filename), \(percent) percent"
+    }
+
+    private static func succeededHeadline(batch: MediaUploadBatchProgress?) -> String {
+        if let batch, batch.isMultiItem {
+            return "\(batch.completedCount) images uploaded & paths inserted"
+        }
+        return "Image uploaded & path inserted"
+    }
+
+    private static func failedHeadline(batch: MediaUploadBatchProgress?) -> String {
+        if let batch, batch.isMultiItem, batch.completedCount > 0 {
+            return "Partial SFTP upload failure"
+        }
+        return "SFTP upload failed"
     }
 
     private static func failedAccessibilityLabel(message: String) -> String {
@@ -94,12 +130,13 @@ public struct UploadProgressBanner: View {
     }
 
     private var convertingBanner: some View {
-        HStack(spacing: 10) {
+        let title = Self.convertingText(batch: coordinator.batchProgress)
+        return HStack(spacing: 10) {
             ProgressView()
                 .tint(VoiceMediaTheme.mintAccent)
                 .controlSize(.small)
 
-            Text("Preparing EXIF-safe JPEG…")
+            Text(title)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(VoiceMediaTheme.primaryText)
 
@@ -109,13 +146,15 @@ public struct UploadProgressBanner: View {
         .padding(.vertical, 10)
         .bannerChrome(borderColor: VoiceMediaTheme.hairlineBorder)
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Preparing EXIF-safe JPEG…")
+        .accessibilityLabel(title)
         .accessibilityIdentifier(AccessibilityID.converting)
     }
 
     private func uploadingBanner(progress: Double, filename: String) -> some View {
         let clamped = Self.clampedProgress(progress)
         let percent = Int((clamped * 100).rounded())
+        let batch = coordinator.batchProgress
+        let displayTitle = Self.uploadingDisplayTitle(filename: filename, batch: batch)
 
         return VStack(alignment: .leading, spacing: 7) {
             HStack(spacing: 8) {
@@ -123,7 +162,7 @@ public struct UploadProgressBanner: View {
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(VoiceMediaTheme.mintAccent)
 
-                Text(filename)
+                Text(displayTitle)
                     .font(.system(size: 12.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(VoiceMediaTheme.primaryText)
                     .lineLimit(1)
@@ -144,18 +183,19 @@ public struct UploadProgressBanner: View {
         .padding(.vertical, 10)
         .bannerChrome(borderColor: VoiceMediaTheme.mintAccent.opacity(0.35))
         .accessibilityElement(children: .combine)
-        .accessibilityLabel(Self.uploadingAccessibilityLabel(filename: filename, progress: progress))
+        .accessibilityLabel(Self.uploadingAccessibilityLabel(filename: filename, progress: progress, batch: batch))
         .accessibilityIdentifier(AccessibilityID.uploading)
     }
 
     private func succeededBanner(injectedPath: String) -> some View {
-        HStack(spacing: 10) {
+        let headline = Self.succeededHeadline(batch: coordinator.batchProgress)
+        return HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(VoiceMediaTheme.mintAccent)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("Image uploaded & path inserted")
+                Text(headline)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(VoiceMediaTheme.primaryText)
 
@@ -178,7 +218,8 @@ public struct UploadProgressBanner: View {
     }
 
     private func failedBanner(message: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        let headline = Self.failedHeadline(batch: coordinator.batchProgress)
+        return HStack(alignment: .top, spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(VoiceMediaTheme.coralAccent)
@@ -186,7 +227,7 @@ public struct UploadProgressBanner: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text("SFTP upload failed")
+                Text(headline)
                     .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(VoiceMediaTheme.coralAccent)
 

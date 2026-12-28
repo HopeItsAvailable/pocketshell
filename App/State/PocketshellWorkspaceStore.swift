@@ -159,6 +159,12 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.state.isActive || voiceStateMachine.state.error != nil
     }
 
+    /// Shows the floating bottom-left voice button only when the Extra Keys bar is hidden
+    /// (since Extra Keys already includes a mic button) and no voice/drawer overlay is open.
+    var isFloatingVoiceButtonVisible: Bool {
+        !isVoiceOverlayPresented && !isExtraKeysVisible && drawerPanel == .collapsed
+    }
+
     func terminalPalette(for host: HostProfile) -> TerminalThemePalette {
         ThemeAdapter.terminalPalette(for: host.themeID)
     }
@@ -657,11 +663,23 @@ final class PocketshellWorkspaceStore {
 
     // MARK: - Voice & Media
 
-    func startVoiceDictation() {
+    func prepareForVoiceDictation() {
         activeSession?.terminalBridge.dismissKeyboard()
         drawerPanel = .collapsed
+    }
+
+    func startVoiceDictation() {
+        prepareForVoiceDictation()
         Task { @MainActor in
             await voiceStateMachine.startListening(pushToTalk: false)
+        }
+    }
+
+    func toggleVoiceDictation() {
+        if voiceStateMachine.state.isActive {
+            voiceStateMachine.cancel()
+        } else {
+            startVoiceDictation()
         }
     }
 

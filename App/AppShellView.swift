@@ -248,7 +248,7 @@ struct AppShellView: View {
 
     private var workspaceView: some View {
         @Bindable var bindableStore = store
-        let shouldShowPTT = !store.isVoiceOverlayPresented && store.drawerPanel == .collapsed
+        let shouldShowVoiceButton = store.isFloatingVoiceButtonVisible
 
         return TerminalWorkspaceView(
             tabs: store.sessionTabs,
@@ -285,7 +285,7 @@ struct AppShellView: View {
                 store.handleCommandDialAction(action)
             },
             onVoiceTap: {
-                store.startVoiceDictation()
+                store.toggleVoiceDictation()
             },
             onImageTap: {
                 store.presentMediaIntake()
@@ -315,11 +315,16 @@ struct AppShellView: View {
             }
         )
         .overlay(alignment: .bottomLeading) {
-            VoicePushToTalkButton(stateMachine: store.voiceStateMachine)
-                .padding(.leading, 20)
-                .padding(.bottom, store.isExtraKeysVisible ? 68 : 20)
-                .opacity(shouldShowPTT ? 1 : 0)
-                .allowsHitTesting(shouldShowPTT)
+            VoicePushToTalkButton(
+                stateMachine: store.voiceStateMachine,
+                onBeforeStart: {
+                    store.prepareForVoiceDictation()
+                }
+            )
+            .padding(.leading, 20)
+            .padding(.bottom, 20)
+            .opacity(shouldShowVoiceButton ? 1 : 0)
+            .allowsHitTesting(shouldShowVoiceButton)
         }
     }
 
@@ -327,6 +332,7 @@ struct AppShellView: View {
         ZStack {
             ForEach(store.sessions) { session in
                 let isActive = session.id == store.activeSession?.id
+                let scrollState = session.terminalBridge.scrollState
                 SwiftTermHostView(
                     bridge: session.terminalBridge,
                     theme: store.terminalPalette(for: session.host),
@@ -347,6 +353,22 @@ struct AppShellView: View {
                         store.handlePinchFontSizeChange(newSize)
                     }
                 )
+                .overlay(alignment: .trailing) {
+                    TerminalScrollbarOverlay(
+                        position: scrollState.position,
+                        thumbProportion: scrollState.thumbProportion,
+                        canScrollLocal: scrollState.canScroll,
+                        isRemoteScrollMode: scrollState.mode.isRemoteScroll,
+                        hapticsEnabled: store.settings.hapticsEnabled,
+                        onScrubPosition: { newPosition in
+                            session.terminalBridge.scroll(toPosition: newPosition)
+                        },
+                        onRemoteScroll: { direction, steps in
+                            let coreDirection: TerminalScrollDirection = direction == .up ? .up : .down
+                            session.terminalBridge.sendRemoteScroll(direction: coreDirection, steps: steps)
+                        }
+                    )
+                }
                 .opacity(isActive ? 1 : 0)
                 .allowsHitTesting(isActive)
                 .accessibilityHidden(!isActive)

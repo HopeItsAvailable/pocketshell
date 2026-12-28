@@ -15,7 +15,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
             name: "windows-20 (WinSSH)",
             hostname: "windows-20",
             port: 22,
-            username: "HaMik",
+            username: "Cisco",
             authMethod: .generatedEd25519(keyID: "k-winssh"),
             startupCommand: "fm",
             remoteUploadDirectory: "C:/Users/HaMik/.term-uploads",
@@ -32,7 +32,7 @@ final class HostAndThemeAdapterTests: XCTestCase {
         XCTAssertEqual(card.name, "windows-20 (WinSSH)")
         XCTAssertEqual(card.hostname, "windows-20")
         XCTAssertEqual(card.port, 22)
-        XCTAssertEqual(card.username, "HaMik")
+        XCTAssertEqual(card.username, "Cisco")
         XCTAssertEqual(card.authKind, .generatedEd25519)
         XCTAssertEqual(card.startupCommand, "fm")
         XCTAssertEqual(card.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
@@ -143,18 +143,30 @@ final class HostAndThemeAdapterTests: XCTestCase {
         let wrappedMatch = DetectedURLMatch(
             url: wrappedURL,
             displayString: wrappedURL.absoluteString,
-            source: .wrappedText
+            source: .wrappedText,
+            isMultiLine: true
         )
         let wrappedPayload = try XCTUnwrap(URLConfirmationAdapter.makePayload(from: wrappedMatch))
         XCTAssertEqual(wrappedPayload.url, wrappedURL)
         XCTAssertTrue(wrappedPayload.isWrappedAcrossLines)
         XCTAssertTrue(wrappedPayload.isBrowserOpenable)
 
+        let singleLineURL = try XCTUnwrap(URL(string: "https://example.com/single-line"))
+        let singleLineMatch = DetectedURLMatch(
+            url: singleLineURL,
+            displayString: singleLineURL.absoluteString,
+            source: .wrappedText,
+            isMultiLine: false
+        )
+        let singleLinePayload = try XCTUnwrap(URLConfirmationAdapter.makePayload(from: singleLineMatch))
+        XCTAssertFalse(singleLinePayload.isWrappedAcrossLines)
+
         let osc8URL = try XCTUnwrap(URL(string: "https://tailscale.com/admin"))
         let osc8Match = DetectedURLMatch(
             url: osc8URL,
             displayString: osc8URL.absoluteString,
-            source: .osc8
+            source: .osc8,
+            isMultiLine: false
         )
         let osc8Payload = try XCTUnwrap(URLConfirmationAdapter.makePayload(from: osc8Match))
         XCTAssertEqual(osc8Payload.url, osc8URL)

@@ -128,8 +128,13 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let transport = try XCTUnwrap(harness.transportsBySession()[session.id])
         transport.clearSentPayloads()
 
-        // 1. Insert without Enter (`✓`)
-        await store.voiceStateMachine.startListening(pushToTalk: false)
+        // 1. Tap-to-speak toggle starts non-push-to-talk listening, collapses drawer, and inserts without Enter (`✓`)
+        store.drawerPanel = .snippets
+        store.toggleVoiceDictation()
+        let startedListening = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedListening)
+        XCTAssertFalse(store.voiceStateMachine.isPushToTalkActive)
+        XCTAssertEqual(store.drawerPanel, .collapsed)
         XCTAssertTrue(store.isVoiceOverlayPresented)
         store.voiceStateMachine.updatePartial("git status")
         _ = store.voiceStateMachine.commitInsertOnly()
@@ -138,44 +143,73 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertTrue(gotInsertOnly)
         XCTAssertFalse(store.isVoiceOverlayPresented)
 
-        // 2. Insert + Enter (`↵`)
+        // 2. Tap-to-speak -> Insert + Enter (`↵`)
         transport.clearSentPayloads()
-        await store.voiceStateMachine.startListening(pushToTalk: false)
+        store.toggleVoiceDictation()
+        let startedSecond = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedSecond)
+        XCTAssertFalse(store.voiceStateMachine.isPushToTalkActive)
         store.voiceStateMachine.updateFinal("fm --version")
         _ = store.voiceStateMachine.commitInsertAndEnter()
 
         let gotInsertEnter = await waitUntil { transport.sentBytesConcatenated == "fm --version\r" }
         XCTAssertTrue(gotInsertEnter)
+        XCTAssertFalse(store.isVoiceOverlayPresented)
 
         // 3. Cancel (`✕`) sends nothing
         transport.clearSentPayloads()
-        await store.voiceStateMachine.startListening(pushToTalk: false)
+        store.toggleVoiceDictation()
+        let startedThird = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedThird)
         store.voiceStateMachine.updatePartial("rm -rf /")
         store.voiceStateMachine.cancel()
         try? await Task.sleep(for: .milliseconds(30))
         XCTAssertEqual(transport.sentBytesConcatenated, "")
         XCTAssertFalse(store.isVoiceOverlayPresented)
 
-        // 4. Push-to-talk with autoEnterEnabled commits + Enter on release
-        var updatedSettings = store.settings
-        updatedSettings.voiceAutoEnter = true
-        store.applyUpdatedSettings(updatedSettings)
-        XCTAssertTrue(store.voiceStateMachine.autoEnterEnabled)
-
-        await store.voiceStateMachine.startListening(pushToTalk: true)
-        store.voiceStateMachine.updatePartial("uptime")
-        _ = store.voiceStateMachine.endPushToTalk()
-
-        let gotPTT = await waitUntil { transport.sentBytesConcatenated == "uptime\r" }
-        XCTAssertTrue(gotPTT)
+        // 4. Tapping voice toggle again while listening cancels and dismisses cleanly
+        transport.clearSentPayloads()
+        store.toggleVoiceDictation()
+        let startedFourth = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(startedFourth)
+        store.voiceStateMachine.updatePartial("discard me")
+        store.toggleVoiceDictation()
+        XCTAssertEqual(store.voiceStateMachine.state, .idle)
+        XCTAssertFalse(store.isVoiceOverlayPresented)
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(transport.sentBytesConcatenated, "")
 
         // 5. Permission error keeps voice overlay visible so user sees error banner
         harness.voiceBackend.setPermission(.microphoneDenied)
         await store.voiceStateMachine.startListening(pushToTalk: false)
         XCTAssertNotNil(store.voiceStateMachine.state.error)
         XCTAssertTrue(store.isVoiceOverlayPresented)
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
         store.voiceStateMachine.dismissError()
         XCTAssertFalse(store.isVoiceOverlayPresented)
+
+        // 6. Floating bottom-left voice mic auto-hides whenever Extra Keys bar is visible
+        XCTAssertTrue(store.isExtraKeysVisible)
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
+
+        store.isExtraKeysVisible = false
+        XCTAssertTrue(store.isFloatingVoiceButtonVisible)
+
+        store.drawerPanel = .snippets
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
+        store.drawerPanel = .collapsed
+        XCTAssertTrue(store.isFloatingVoiceButtonVisible)
+
+        harness.voiceBackend.setPermission(.authorized)
+        store.toggleVoiceDictation()
+        let listeningWhileExtraKeysHidden = await waitUntil { store.voiceStateMachine.state == .listening }
+        XCTAssertTrue(listeningWhileExtraKeysHidden)
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
+        store.voiceStateMachine.cancel()
+        XCTAssertTrue(store.isFloatingVoiceButtonVisible)
+
+        store.isExtraKeysVisible = true
+        XCTAssertFalse(store.isFloatingVoiceButtonVisible)
     }
 
     @MainActor
@@ -186,8 +220,14 @@ final class WorkspaceIntegrationTests: XCTestCase {
         let store = harness.store
         store.loadInitialHosts()
 
-        // Host 1 is windows-20 (WinSSH) with C:/Users/HaMik/ -> /mnt/c/Users/HaMik/ rewrite
+        // Host 1 is windows-20 (WinSSH) authenticating as Cisco with C:/Users/HaMik/ -> /mnt/c/Users/HaMik/ rewrite
         let winHost = store.hosts[1]
+        XCTAssertEqual(winHost.username, "Cisco")
+        XCTAssertEqual(winHost.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
+        XCTAssertEqual(
+            winHost.pathRewriteRule,
+            PathRewriteRule(sftpPrefix: "C:/Users/HaMik/", ptyPrefix: "/mnt/c/Users/HaMik/")
+        )
         let macHost = store.hosts[2]
 
         let winSession = try XCTUnwrap(store.openSession(for: winHost))
@@ -248,6 +288,22 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertEqual(tildeSession.uploadCoordinator.state, .succeeded(injectedPath: expectedTildeInjected))
         let injectedTilde = await waitUntil { tildeTransport.sentBytesConcatenated == expectedTildeInjected }
         XCTAssertTrue(injectedTilde)
+
+        // Verify multi-photo batch upload rewrites all Windows paths and injects space-separated paths to winSession
+        winTransport.clearSentPayloads()
+        let batchHex = BatchAppHexSequence(["aa01", "bb02"])
+        await winSession.uploadCoordinator.uploadImageBatch(
+            [pngData, pngData],
+            date: fixedDate,
+            randomHex: { batchHex.next() }
+        )
+        let expectedBatchInjected =
+            "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-aa01.jpg "
+            + "/mnt/c/Users/HaMik/.term-uploads/img-20241227-120000-bb02.jpg "
+        XCTAssertEqual(winSession.uploadCoordinator.state, .succeeded(injectedPath: expectedBatchInjected))
+        let injectedBatchOnWin = await waitUntil { winTransport.sentBytesConcatenated == expectedBatchInjected }
+        XCTAssertTrue(injectedBatchOnWin)
+        XCTAssertEqual(macTransport.sentBytesConcatenated, "")
 
         // Verify explicit non-silent error surfacing on SFTP failure
         tildeTransport.configureUpload(failure: MockUploadError.sftpFailed("SFTP subsystem disabled"))
@@ -313,14 +369,32 @@ final class WorkspaceIntegrationTests: XCTestCase {
         store.deleteSnippet(snippet.id)
         XCTAssertFalse(store.snippets.contains(where: { $0.id == snippet.id }))
 
-        // 5. Wrapped URL tap opens confirmation payload and does not crash or auto-open
+        // 5. Wrapped URL tap opens confirmation payload with accurate isWrappedAcrossLines flag
         let wrappedURL = try XCTUnwrap(URL(string: "https://example.com/very/long/path"))
         store.handleURLTap(
-            DetectedURLMatch(url: wrappedURL, displayString: wrappedURL.absoluteString, source: .wrappedText),
+            DetectedURLMatch(
+                url: wrappedURL,
+                displayString: wrappedURL.absoluteString,
+                source: .wrappedText,
+                isMultiLine: true
+            ),
             for: session.id
         )
         XCTAssertEqual(store.pendingURL?.url, wrappedURL)
         XCTAssertEqual(store.pendingURL?.isWrappedAcrossLines, true)
+
+        let singleLineURL = try XCTUnwrap(URL(string: "https://example.com/single"))
+        store.handleURLTap(
+            DetectedURLMatch(
+                url: singleLineURL,
+                displayString: singleLineURL.absoluteString,
+                source: .wrappedText,
+                isMultiLine: false
+            ),
+            for: session.id
+        )
+        XCTAssertEqual(store.pendingURL?.url, singleLineURL)
+        XCTAssertEqual(store.pendingURL?.isWrappedAcrossLines, false)
     }
 
     @MainActor
@@ -580,5 +654,23 @@ final class WorkspaceIntegrationTests: XCTestCase {
         store.handlePinchFontSizeChange(9.0)
         XCTAssertEqual(store.settings.fontSize, 10.0)
         XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 10.0)
+    }
+}
+
+private final class BatchAppHexSequence: @unchecked Sendable {
+    private let lock = NSLock()
+    private let items: [String]
+    private var idx = 0
+
+    init(_ items: [String]) {
+        self.items = items
+    }
+
+    func next() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let value = items[idx % items.count]
+        idx += 1
+        return value
     }
 }

@@ -29,6 +29,7 @@ let package = Package(
             name: "PocketshellCoreTests",
             dependencies: [
                 "PocketshellCore",
+                .product(name: "SwiftTerm", package: "SwiftTerm"),
                 .product(name: "Citadel", package: "Citadel")
             ]
         )

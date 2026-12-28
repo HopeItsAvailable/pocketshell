@@ -25,15 +25,23 @@ public enum TerminalFontPreferences {
 }
 
 #if canImport(UIKit) && canImport(SwiftUI)
+import Observation
 import SwiftTerm
 import SwiftUI
 import UIKit
 
-/// Imperative bridge allowing SwiftUI parents to feed PTY bytes and control focus on `SwiftTerm.TerminalView`.
+/// Imperative bridge allowing SwiftUI parents to feed PTY bytes, control focus, and synchronize
+/// scrolling & scrollbar state on `SwiftTerm.TerminalView`.
 @MainActor
+@Observable
 public final class TerminalViewBridge {
-    fileprivate var terminalView: TerminalView?
+    @ObservationIgnored
+    internal var terminalView: PocketshellTerminalView?
+    @ObservationIgnored
     private var pendingChunks: [Data] = []
+
+    /// Live scroll metrics for rendering and scrubbing a finger-friendly scrollbar overlay.
+    public private(set) var scrollState: TerminalScrollState = .idle
 
     public init() {}
 
@@ -45,6 +53,7 @@ public final class TerminalViewBridge {
         guard !data.isEmpty else { return }
         if let terminalView {
             terminalView.feed(byteArray: ArraySlice(data))
+            terminalView.scheduleScrollStatePublish()
         } else {
             pendingChunks.append(data)
         }
@@ -71,7 +80,38 @@ public final class TerminalViewBridge {
                 ofSize: CGFloat(clamped),
                 weight: .regular
             )
+            terminalView.scheduleScrollStatePublish()
         }
+    }
+
+    /// Scrubs normal scrollback to a normalized position in `0.0` (oldest top) ... `1.0` (live bottom).
+    public func scroll(toPosition position: Double) {
+        guard let terminalView, position.isFinite else { return }
+        let clamped = min(1.0, max(0.0, position))
+        let snapped: Double
+        if clamped <= 0.005 {
+            snapped = 0.0
+        } else if clamped >= 0.995 {
+            snapped = 1.0
+        } else {
+            snapped = clamped
+        }
+        terminalView.scroll(toPosition: snapped)
+        publishScrollState(terminalView.snapshotScrollState(positionOverride: snapped))
+    }
+
+    /// Sends discrete mouse-wheel or alternate-screen arrow scroll steps to the active terminal.
+    public func sendRemoteScroll(direction: TerminalScrollDirection, steps: Int = 1) {
+        terminalView?.sendRemoteScroll(direction: direction, steps: steps, at: nil)
+    }
+
+    /// Re-reads scrollback and mouse/alternate-screen state from the attached terminal view.
+    public func refreshScrollState(positionOverride: Double? = nil) {
+        guard let terminalView else {
+            publishScrollState(.idle)
+            return
+        }
+        publishScrollState(terminalView.snapshotScrollState(positionOverride: positionOverride))
     }
 
     public func clearPendingOutput() {
@@ -79,9 +119,11 @@ public final class TerminalViewBridge {
     }
 
     public func reset() {
+        terminalView?.onScrollStateChange = nil
         terminalView?.resignFirstResponder()
         pendingChunks.removeAll()
         terminalView = nil
+        scrollState = .idle
     }
 
     public func currentSize() -> TerminalSize {
@@ -91,14 +133,359 @@ public final class TerminalViewBridge {
         return TerminalSize(cols: terminal.cols, rows: terminal.rows)
     }
 
-    fileprivate func attach(_ view: TerminalView) {
+    internal func publishScrollState(_ next: TerminalScrollState) {
+        guard !scrollState.isApproximatelyEqual(to: next) else { return }
+        scrollState = next
+    }
+
+    internal func attach(_ view: PocketshellTerminalView) {
         self.terminalView = view
-        guard !pendingChunks.isEmpty else { return }
-        let queued = pendingChunks
-        pendingChunks.removeAll()
-        for chunk in queued {
-            view.feed(byteArray: ArraySlice(chunk))
+        view.onScrollStateChange = { [weak self] state in
+            self?.publishScrollState(state)
         }
+        if !pendingChunks.isEmpty {
+            let queued = pendingChunks
+            pendingChunks.removeAll()
+            for chunk in queued {
+                view.feed(byteArray: ArraySlice(chunk))
+            }
+        }
+        view.scheduleScrollStatePublish()
+    }
+}
+
+/// `SwiftTerm.TerminalView` subclass tailored for iPhone touch scrolling:
+/// - Single-finger vertical swipes smoothly scroll local scrollback in normal mode without
+///   accidental text selection or copy/paste popups.
+/// - In mouse-reporting TUIs (`tmux`, `herdr`, `agy`), suppresses SwiftTerm's left-button
+///   drag-selection pan gesture and translates single-finger vertical swipes into discrete
+///   mouse-wheel events (`button 4`/`5`, encoded in the active protocol such as SGR `<64`/`<65`).
+/// - In alternate-screen apps without mouse reporting (`less`, `man`), falls back to Up/Down
+///   cursor keys respecting `applicationCursor`.
+/// - Publishes live scroll metrics to `TerminalViewBridge` for the right-edge draggable scrollbar.
+@MainActor
+internal final class PocketshellTerminalView: TerminalView {
+    var onScrollStateChange: (@MainActor (TerminalScrollState) -> Void)?
+
+    private var isConfiguredForPocketshell = false
+    private var isScrollPublishScheduled = false
+    private var wheelAccumulator = TerminalWheelScrollAccumulator()
+    internal private(set) var wheelScrollPanGesture: UIPanGestureRecognizer?
+    private var wheelScrollDelegate: WheelScrollGestureDelegate?
+
+    override init(frame: CGRect, font: UIFont? = nil, options: TerminalOptions) {
+        super.init(frame: frame, font: font, options: options)
+        configurePocketshellInteraction()
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        configurePocketshellInteraction()
+    }
+
+    var currentScrollMode: TerminalScrollMode {
+        let terminal = getTerminal()
+        return TerminalScrollMode.resolve(
+            allowMouseReporting: allowMouseReporting,
+            isMouseReportingEnabled: terminal.mouseMode != .off,
+            isAlternateBuffer: terminal.isCurrentBufferAlternate
+        )
+    }
+
+    private func configurePocketshellInteraction() {
+        showsVerticalScrollIndicator = false
+        // Remove SwiftTerm's built-in gray keyboard accessory bar so Pocketshell's
+        // ExtraKeysDrawerView is the sole accessory bar above the iOS keyboard.
+        inputAccessoryView = nil
+
+        // Disable SwiftTerm's 0.7s long-press context menu (conflicts with HoldArrowTrackpadOverlay
+        // and triggers accidental Select/Copy/Paste during slow thumb scrolls) and any SwiftTerm
+        // pan recognizers that hijack single-finger vertical scrolling.
+        for recognizer in gestureRecognizers ?? [] {
+            if recognizer is UILongPressGestureRecognizer {
+                recognizer.isEnabled = false
+            } else if type(of: recognizer) == UIPanGestureRecognizer.self {
+                recognizer.isEnabled = false
+            }
+        }
+
+        let wheelPan = UIPanGestureRecognizer(
+            target: self,
+            action: #selector(handleWheelPan(_:))
+        )
+        wheelPan.minimumNumberOfTouches = 1
+        wheelPan.maximumNumberOfTouches = 1
+        wheelPan.cancelsTouchesInView = true
+        let delegate = WheelScrollGestureDelegate(terminalView: self)
+        wheelPan.delegate = delegate
+        wheelScrollDelegate = delegate
+        wheelScrollPanGesture = wheelPan
+        super.addGestureRecognizer(wheelPan)
+
+        panGestureRecognizer.addTarget(
+            self,
+            action: #selector(handleScrollViewPanStateChange(_:))
+        )
+
+        isConfiguredForPocketshell = true
+        updateScrollInteractionMode()
+    }
+
+    override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
+        if isConfiguredForPocketshell {
+            // Block SwiftTerm's dynamically added `panMouseGesture` (mouse-drag selection) and
+            // `panSelectionGesture` (hijacks single-finger vertical scroll) while preserving
+            // UIKit scroll-view recognizers, pinch-to-zoom, taps, and our `wheelScrollPanGesture`.
+            if type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
+               gestureRecognizer !== wheelScrollPanGesture {
+                return
+            }
+        }
+        super.addGestureRecognizer(gestureRecognizer)
+    }
+
+    override var contentOffset: CGPoint {
+        didSet {
+            if isConfiguredForPocketshell {
+                scheduleScrollStatePublish()
+            }
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if isConfiguredForPocketshell {
+            scheduleScrollStatePublish()
+        }
+    }
+
+    override func mouseModeChanged(source: Terminal) {
+        // Intentionally omit `super.mouseModeChanged(source:)` so SwiftTerm 1.21.0 never installs
+        // its left-button drag-selection `panMouseGesture`. Single-finger vertical swipes are
+        // routed through `wheelScrollPanGesture` as mouse-wheel events instead.
+        // Guard against re-entrant `Terminal.init` -> `Terminal.setup()` callbacks while
+        // `TerminalView.terminal` is still nil during `super.init(...)`.
+        guard isConfiguredForPocketshell else { return }
+        updateScrollInteractionMode()
+        scheduleScrollStatePublish()
+    }
+
+    override func bufferActivated(source: Terminal) {
+        super.bufferActivated(source: source)
+        guard isConfiguredForPocketshell else { return }
+        updateScrollInteractionMode()
+        scheduleScrollStatePublish()
+    }
+
+    override func scrolled(source terminal: Terminal, yDisp: Int) {
+        super.scrolled(source: terminal, yDisp: yDisp)
+        scheduleScrollStatePublish()
+    }
+
+    override func linefeed(source: Terminal) {
+        super.linefeed(source: source)
+        scheduleScrollStatePublish()
+    }
+
+    func updateScrollInteractionMode() {
+        guard isConfiguredForPocketshell else { return }
+        let mode = currentScrollMode
+        let isLocalScroll = !mode.isRemoteScroll
+        if isScrollEnabled != isLocalScroll {
+            isScrollEnabled = isLocalScroll
+        }
+        wheelScrollPanGesture?.isEnabled = mode.isRemoteScroll
+        if isLocalScroll {
+            wheelAccumulator.reset()
+        }
+    }
+
+    func snapshotScrollState(positionOverride: Double? = nil) -> TerminalScrollState {
+        let mode = currentScrollMode
+        let position = resolvedScrollPosition(positionOverride: positionOverride)
+        let thumbProportion = mode.isRemoteScroll ? 0.25 : scrollThumbsize
+        return TerminalScrollState(
+            mode: mode,
+            position: canScroll ? position : 1.0,
+            thumbProportion: thumbProportion,
+            canScroll: canScroll
+        )
+    }
+
+    private func resolvedScrollPosition(positionOverride: Double?) -> Double {
+        if let positionOverride, positionOverride.isFinite {
+            return positionOverride
+        }
+        guard canScroll else { return 1.0 }
+        if isTracking || isDecelerating {
+            let maxOffsetY = max(0, contentSize.height - bounds.height + adjustedContentInset.bottom)
+            if maxOffsetY > 0 {
+                return Double(min(max(contentOffset.y, 0), maxOffsetY) / maxOffsetY)
+            }
+        }
+        return scrollPosition
+    }
+
+    func scheduleScrollStatePublish() {
+        guard isConfiguredForPocketshell, !isScrollPublishScheduled else { return }
+        isScrollPublishScheduled = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.isScrollPublishScheduled = false
+            self.updateScrollInteractionMode()
+            self.onScrollStateChange?(self.snapshotScrollState())
+        }
+    }
+
+    func sendRemoteScroll(
+        direction: TerminalScrollDirection,
+        steps: Int = 1,
+        at point: CGPoint? = nil
+    ) {
+        let count = max(0, steps)
+        guard count > 0 else { return }
+
+        let mode = currentScrollMode
+        let terminal = getTerminal()
+        guard terminal.cols > 0, terminal.rows > 0 else { return }
+
+        switch mode {
+        case .mouseWheelReporting:
+            let cellSize = estimatedCellSize(for: terminal)
+            let targetPoint = point ?? CGPoint(x: bounds.midX, y: bounds.midY)
+            let grid = TerminalScrollEncoder.clampedGridCoordinate(
+                point: targetPoint,
+                bounds: bounds,
+                cellSize: cellSize,
+                cols: terminal.cols,
+                rows: terminal.rows
+            )
+            let scale = window?.screen.scale ?? traitCollection.displayScale
+            let safeScale = scale > 0 ? scale : 2.0
+            let pixelX = max(0, Int(((targetPoint.x - bounds.minX) * safeScale).rounded()))
+            let pixelY = max(0, Int(((targetPoint.y - bounds.minY) * safeScale).rounded()))
+            let button = TerminalScrollEncoder.mouseWheelButton(for: direction)
+            let flags = terminal.encodeButton(
+                button: button,
+                release: false,
+                shift: false,
+                meta: false,
+                control: false
+            )
+            for _ in 0..<count {
+                terminal.sendEvent(
+                    buttonFlags: flags,
+                    x: grid.col,
+                    y: grid.row,
+                    pixelX: pixelX,
+                    pixelY: pixelY
+                )
+            }
+        case .alternateScreenArrows:
+            let sequence = TerminalScrollEncoder.alternateScrollArrowSequence(
+                direction: direction,
+                applicationCursor: terminal.applicationCursor
+            )
+            for _ in 0..<count {
+                send(txt: sequence)
+            }
+        case .normalScrollback:
+            let lines = max(1, count * 3)
+            switch direction {
+            case .up:
+                scrollUp(lines: lines)
+            case .down:
+                scrollDown(lines: lines)
+            }
+            scheduleScrollStatePublish()
+        }
+    }
+
+    private func estimatedCellSize(for terminal: Terminal) -> CGSize {
+        let optimal = getOptimalFrameSize()
+        let cols = max(1, terminal.cols)
+        let rows = max(1, terminal.rows)
+        let width = optimal.width > 0
+            ? optimal.width / CGFloat(cols)
+            : bounds.width / CGFloat(cols)
+        let height = optimal.height > 0
+            ? optimal.height / CGFloat(rows)
+            : bounds.height / CGFloat(rows)
+        return CGSize(width: max(1, width), height: max(1, height))
+    }
+
+    private func dismissAccidentalSelectionIfNeeded() {
+        if hasActiveSelection {
+            clearSelection()
+        }
+    }
+
+    @objc private func handleScrollViewPanStateChange(_ gesture: UIPanGestureRecognizer) {
+        if gesture.state == .began || gesture.state == .changed {
+            dismissAccidentalSelectionIfNeeded()
+        }
+        if gesture.state == .changed || gesture.state == .ended || gesture.state == .cancelled {
+            scheduleScrollStatePublish()
+        }
+    }
+
+    @objc private func handleWheelPan(_ gesture: UIPanGestureRecognizer) {
+        guard currentScrollMode.isRemoteScroll else {
+            wheelAccumulator.reset()
+            return
+        }
+
+        switch gesture.state {
+        case .began:
+            dismissAccidentalSelectionIfNeeded()
+            wheelAccumulator.reset()
+        case .changed:
+            let translationY = gesture.translation(in: self).y
+            gesture.setTranslation(.zero, in: self)
+            let cellHeight = Double(estimatedCellSize(for: getTerminal()).height)
+            let stepPoints = max(14.0, cellHeight)
+            let steps = wheelAccumulator.consume(deltaY: Double(translationY), stepPoints: stepPoints)
+            guard !steps.isEmpty else { return }
+            let location = gesture.location(in: self)
+            for direction in steps {
+                sendRemoteScroll(direction: direction, steps: 1, at: location)
+            }
+        case .ended, .cancelled, .failed:
+            wheelAccumulator.reset()
+        default:
+            break
+        }
+    }
+}
+
+@MainActor
+private final class WheelScrollGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+    weak var terminalView: PocketshellTerminalView?
+
+    init(terminalView: PocketshellTerminalView) {
+        self.terminalView = terminalView
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let terminalView,
+              let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              terminalView.currentScrollMode.isRemoteScroll,
+              pan.numberOfTouches == 1 else {
+            return false
+        }
+        let translation = pan.translation(in: terminalView)
+        let velocity = pan.velocity(in: terminalView)
+        return TerminalScrollEncoder.shouldBeginVerticalWheelPan(
+            translation: translation,
+            velocity: velocity
+        )
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
     }
 }
 
@@ -141,6 +528,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
 
     public func makeCoordinator() -> Coordinator {
         Coordinator(
+            bridge: bridge,
             userDefaults: userDefaults,
             onSendData: onSendData,
             onResize: onResize,
@@ -152,7 +540,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> TerminalView {
         let fontSize = TerminalFontPreferences.loadFontSize(from: userDefaults)
-        let terminalView: TerminalView
+        let terminalView: PocketshellTerminalView
         if let existingView = bridge.terminalView {
             if existingView.superview != nil {
                 existingView.removeFromSuperview()
@@ -171,7 +559,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
                 scrollback: Self.scrollbackLines
             )
 
-            let newView = TerminalView(frame: .zero, font: font, options: options)
+            let newView = PocketshellTerminalView(frame: .zero, font: font, options: options)
             newView.allowMouseReporting = true
             newView.linkReporting = .none
             newView.keyboardAppearance = .dark
@@ -181,15 +569,19 @@ public struct SwiftTermHostView: UIViewRepresentable {
             newView.smartQuotesType = .no
             newView.smartDashesType = .no
             newView.smartInsertDeleteType = .no
+            newView.inputAccessoryView = nil
+            newView.updateScrollInteractionMode()
             terminalView = newView
         }
 
+        terminalView.inputAccessoryView = nil
         terminalView.terminalDelegate = context.coordinator
 
         applyTheme(theme, to: terminalView)
         context.coordinator.appliedThemeID = theme.id
         context.coordinator.baseFontSize = CGFloat(fontSize)
         context.coordinator.terminalView = terminalView
+        context.coordinator.bridge = bridge
 
         let pinchGesture = UIPinchGestureRecognizer(
             target: context.coordinator,
@@ -237,12 +629,15 @@ public struct SwiftTermHostView: UIViewRepresentable {
         context.coordinator.onTitleChange = onTitleChange
         context.coordinator.onFontSizeChange = onFontSizeChange
         context.coordinator.terminalView = uiView
+        context.coordinator.bridge = bridge
 
         if context.coordinator.appliedThemeID != theme.id {
             applyTheme(theme, to: uiView)
             context.coordinator.appliedThemeID = theme.id
         }
-        bridge.attach(uiView)
+        if let pocketshellView = uiView as? PocketshellTerminalView {
+            bridge.attach(pocketshellView)
+        }
     }
 
     private func applyTheme(_ palette: TerminalThemePalette, to terminalView: TerminalView) {
@@ -262,6 +657,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
     @MainActor
     public final class Coordinator: NSObject, TerminalViewDelegate, UIGestureRecognizerDelegate {
         let userDefaults: UserDefaults
+        weak var bridge: TerminalViewBridge?
         var onSendData: @MainActor (Data) -> Void
         var onResize: @MainActor (TerminalSize) -> Void
         var onURLTap: @MainActor (DetectedURLMatch) -> Void
@@ -276,6 +672,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         private var pinchStartFontSize: CGFloat = CGFloat(TerminalFontPreferences.defaultFontSize)
 
         init(
+            bridge: TerminalViewBridge,
             userDefaults: UserDefaults,
             onSendData: @escaping @MainActor (Data) -> Void,
             onResize: @escaping @MainActor (TerminalSize) -> Void,
@@ -283,6 +680,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
             onTitleChange: (@MainActor (String) -> Void)?,
             onFontSizeChange: (@MainActor (Double) -> Void)?
         ) {
+            self.bridge = bridge
             self.userDefaults = userDefaults
             self.onSendData = onSendData
             self.onResize = onResize
@@ -354,16 +752,30 @@ public struct SwiftTermHostView: UIViewRepresentable {
                 return
             }
 
+            let contextRadius = 4
             var startRow = scrollInvariantTappedRow
             while let currentLine = terminal.getScrollInvariantLine(row: startRow),
                   currentLine.isWrapped,
                   terminal.getScrollInvariantLine(row: startRow - 1) != nil {
                 startRow -= 1
             }
+            for _ in 0..<contextRadius {
+                guard startRow > 0,
+                      terminal.getScrollInvariantLine(row: startRow - 1) != nil else {
+                    break
+                }
+                startRow -= 1
+            }
 
             var endRow = scrollInvariantTappedRow
             while let nextLine = terminal.getScrollInvariantLine(row: endRow + 1),
                   nextLine.isWrapped {
+                endRow += 1
+            }
+            for _ in 0..<contextRadius {
+                guard terminal.getScrollInvariantLine(row: endRow + 1) != nil else {
+                    break
+                }
                 endRow += 1
             }
 
@@ -462,7 +874,11 @@ public struct SwiftTermHostView: UIViewRepresentable {
             }
         }
 
-        public nonisolated func scrolled(source: TerminalView, position: Double) {}
+        public nonisolated func scrolled(source: TerminalView, position: Double) {
+            Task { @MainActor [weak self] in
+                self?.bridge?.refreshScrollState(positionOverride: position)
+            }
+        }
 
         public nonisolated func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {}
 

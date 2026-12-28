@@ -140,6 +140,7 @@ public struct TerminalWorkspaceView<
                     stepPoints: settings.trackpadStepPoints,
                     isEnabled: !dialStateMachine.isOpen && !isVoiceOverlayPresented,
                     hapticsEnabled: settings.hapticsEnabled,
+                    excludedTrailingWidth: TerminalScrollbarOverlay.touchStripWidth + 4,
                     onArrow: { direction in
                         onSendSequence(direction.ansiSequence)
                     }

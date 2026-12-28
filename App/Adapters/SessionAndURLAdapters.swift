@@ -33,7 +33,7 @@ enum URLConfirmationAdapter {
         return URLConfirmationPayload(
             url: match.url,
             rawText: match.displayString,
-            isWrappedAcrossLines: match.source == .wrappedText
+            isWrappedAcrossLines: match.isMultiLine
         )
     }
 }

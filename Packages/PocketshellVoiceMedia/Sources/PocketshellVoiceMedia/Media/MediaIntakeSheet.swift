@@ -64,8 +64,11 @@ public struct SystemClipboardImageProvider: ClipboardImageProvider {
     }
 }
 
-/// Dark-obsidian 1-Tap Image Upload Intake sheet offering Photo Library, Camera, and automatic Clipboard paste.
+/// Dark-obsidian 1-Tap Image Upload Intake sheet offering multi-photo Photo Library selection,
+/// Camera capture, and automatic Clipboard paste.
 public struct MediaIntakeSheet: View {
+    public nonisolated static let maxPhotoSelectionCount = 10
+
     internal enum AccessibilityID {
         static let clipboard = "media.intake.clipboard"
         static let photoLibrary = "media.intake.photoLibrary"
@@ -80,7 +83,7 @@ public struct MediaIntakeSheet: View {
     @Bindable private var coordinator: MediaUploadCoordinator
     @Environment(\.dismiss) private var dismiss
 
-    @State private var selectedPhotoItem: PhotosPickerItem?
+    @State private var selectedPhotoItems: [PhotosPickerItem] = []
     @State private var showingCamera = false
     // Defer parent sheet dismissal to fullScreenCover's onDismiss to avoid an iOS nested-dismissal race.
     @State private var pendingCameraOutcome: PendingCameraOutcome?
@@ -173,11 +176,12 @@ public struct MediaIntakeSheet: View {
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
             clipboardHasImage = clipboardProvider.hasImage
         }
-        .onChange(of: selectedPhotoItem) { _, newItem in
-            guard let newItem else { return }
-            selectedPhotoItem = nil
+        .onChange(of: selectedPhotoItems) { _, newItems in
+            guard !newItems.isEmpty else { return }
+            let picked = newItems
+            selectedPhotoItems = []
             Task {
-                await handleSelectedPhotoItem(newItem)
+                await handleSelectedPhotoItems(picked)
             }
         }
         .fullScreenCover(isPresented: $showingCamera, onDismiss: {
@@ -254,12 +258,16 @@ public struct MediaIntakeSheet: View {
     }
 
     private var photoLibraryPickerButton: some View {
-        PhotosPicker(selection: $selectedPhotoItem, matching: .images) {
+        PhotosPicker(
+            selection: $selectedPhotoItems,
+            maxSelectionCount: Self.maxPhotoSelectionCount,
+            matching: .images
+        ) {
             MediaIntakeRow(
                 icon: "photo.on.rectangle.angled",
                 iconTint: VoiceMediaTheme.mintAccent,
                 title: "Photo Library",
-                subtitle: "HEIC, PNG, or JPEG — EXIF metadata preserved",
+                subtitle: "Select up to \(Self.maxPhotoSelectionCount) photos — EXIF preserved",
                 highlighted: false
             )
         }
@@ -310,19 +318,45 @@ public struct MediaIntakeSheet: View {
         }
     }
 
-    private func handleSelectedPhotoItem(_ item: PhotosPickerItem) async {
-        do {
-            guard let data = try await item.loadTransferable(type: Data.self), !data.isEmpty else {
-                coordinator.reportIntakeFailure("Could not load raw image data from Photo Library.")
-                dismiss()
-                return
-            }
-            dismiss()
-            await coordinator.uploadImageData(data)
-        } catch {
-            coordinator.reportIntakeFailure("Photo Library error: \(error.localizedDescription)")
-            dismiss()
+    internal func performPhotoBatchUpload(
+        _ items: [Data],
+        preFailureReasons: [String] = [],
+        onDismiss: () -> Void
+    ) async {
+        onDismiss()
+        if items.isEmpty && preFailureReasons.isEmpty {
+            coordinator.reportIntakeFailure("Could not load raw image data from Photo Library.")
+        } else {
+            await coordinator.uploadImageBatch(
+                items,
+                preFailedCount: preFailureReasons.count,
+                preFailureReasons: preFailureReasons
+            )
         }
+    }
+
+    private func handleSelectedPhotoItems(_ items: [PhotosPickerItem]) async {
+        var loadedData: [Data] = []
+        loadedData.reserveCapacity(items.count)
+        var loadFailures: [String] = []
+
+        for item in items {
+            do {
+                if let data = try await item.loadTransferable(type: Data.self), !data.isEmpty {
+                    loadedData.append(data)
+                } else {
+                    loadFailures.append("Could not load raw image data from Photo Library.")
+                }
+            } catch {
+                loadFailures.append("Photo Library error: \(error.localizedDescription)")
+            }
+        }
+
+        await performPhotoBatchUpload(
+            loadedData,
+            preFailureReasons: loadFailures,
+            onDismiss: { dismiss() }
+        )
     }
 }
 
