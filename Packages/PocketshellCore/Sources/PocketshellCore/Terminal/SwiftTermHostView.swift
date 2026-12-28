@@ -59,6 +59,17 @@ public final class TerminalViewBridge {
         _ = terminalView?.resignFirstResponder()
     }
 
+    public func applyFontSize(_ size: Double) {
+        let clamped = TerminalFontPreferences.clamp(size)
+        guard let terminalView else { return }
+        if abs(Double(terminalView.font.pointSize) - clamped) >= 0.25 {
+            terminalView.font = UIFont.monospacedSystemFont(
+                ofSize: CGFloat(clamped),
+                weight: .regular
+            )
+        }
+    }
+
     public func clearPendingOutput() {
         pendingChunks.removeAll()
     }
@@ -101,6 +112,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
     public let onResize: @MainActor (TerminalSize) -> Void
     public let onURLTap: @MainActor (DetectedURLMatch) -> Void
     public let onTitleChange: (@MainActor (String) -> Void)?
+    public let onFontSizeChange: (@MainActor (Double) -> Void)?
 
     public init(
         bridge: TerminalViewBridge,
@@ -109,7 +121,8 @@ public struct SwiftTermHostView: UIViewRepresentable {
         onSendData: @escaping @MainActor (Data) -> Void,
         onResize: @escaping @MainActor (TerminalSize) -> Void,
         onURLTap: @escaping @MainActor (DetectedURLMatch) -> Void,
-        onTitleChange: (@MainActor (String) -> Void)? = nil
+        onTitleChange: (@MainActor (String) -> Void)? = nil,
+        onFontSizeChange: (@MainActor (Double) -> Void)? = nil
     ) {
         self.bridge = bridge
         self.theme = theme
@@ -118,6 +131,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         self.onResize = onResize
         self.onURLTap = onURLTap
         self.onTitleChange = onTitleChange
+        self.onFontSizeChange = onFontSizeChange
     }
 
     public func makeCoordinator() -> Coordinator {
@@ -126,7 +140,8 @@ public struct SwiftTermHostView: UIViewRepresentable {
             onSendData: onSendData,
             onResize: onResize,
             onURLTap: onURLTap,
-            onTitleChange: onTitleChange
+            onTitleChange: onTitleChange,
+            onFontSizeChange: onFontSizeChange
         )
     }
 
@@ -180,6 +195,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         context.coordinator.onResize = onResize
         context.coordinator.onURLTap = onURLTap
         context.coordinator.onTitleChange = onTitleChange
+        context.coordinator.onFontSizeChange = onFontSizeChange
         context.coordinator.terminalView = uiView
 
         if context.coordinator.appliedThemeID != theme.id {
@@ -210,6 +226,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         var onResize: @MainActor (TerminalSize) -> Void
         var onURLTap: @MainActor (DetectedURLMatch) -> Void
         var onTitleChange: (@MainActor (String) -> Void)?
+        var onFontSizeChange: (@MainActor (Double) -> Void)?
 
         weak var terminalView: TerminalView?
         var appliedThemeID: String?
@@ -221,13 +238,15 @@ public struct SwiftTermHostView: UIViewRepresentable {
             onSendData: @escaping @MainActor (Data) -> Void,
             onResize: @escaping @MainActor (TerminalSize) -> Void,
             onURLTap: @escaping @MainActor (DetectedURLMatch) -> Void,
-            onTitleChange: (@MainActor (String) -> Void)?
+            onTitleChange: (@MainActor (String) -> Void)?,
+            onFontSizeChange: (@MainActor (Double) -> Void)?
         ) {
             self.userDefaults = userDefaults
             self.onSendData = onSendData
             self.onResize = onResize
             self.onURLTap = onURLTap
             self.onTitleChange = onTitleChange
+            self.onFontSizeChange = onFontSizeChange
         }
 
         // MARK: - Gestures
@@ -253,6 +272,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
                 let finalSize = TerminalFontPreferences.clamp(Double(terminalView.font.pointSize))
                 TerminalFontPreferences.saveFontSize(finalSize, to: userDefaults)
                 baseFontSize = CGFloat(finalSize)
+                onFontSizeChange?(finalSize)
             default:
                 break
             }
