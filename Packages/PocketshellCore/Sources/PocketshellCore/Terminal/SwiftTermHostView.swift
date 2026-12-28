@@ -465,8 +465,7 @@ private final class WheelScrollGestureDelegate: NSObject, UIGestureRecognizerDel
         guard let terminalView,
               let pan = gestureRecognizer as? UIPanGestureRecognizer,
               terminalView.currentScrollMode.isRemoteScroll,
-              pan.numberOfTouches == 1,
-              !terminalView.hasActiveSelection else {
+              pan.numberOfTouches == 1 else {
             return false
         }
         let translation = pan.translation(in: terminalView)

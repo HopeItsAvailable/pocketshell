@@ -324,12 +324,8 @@ public struct MediaIntakeSheet: View {
         onDismiss: () -> Void
     ) async {
         onDismiss()
-        if items.count == 1 && preFailureReasons.isEmpty {
-            await coordinator.uploadImageData(items[0])
-        } else if items.isEmpty {
-            coordinator.reportIntakeFailure(
-                preFailureReasons.first ?? "Could not load raw image data from Photo Library."
-            )
+        if items.isEmpty && preFailureReasons.isEmpty {
+            coordinator.reportIntakeFailure("Could not load raw image data from Photo Library.")
         } else {
             await coordinator.uploadImageBatch(
                 items,

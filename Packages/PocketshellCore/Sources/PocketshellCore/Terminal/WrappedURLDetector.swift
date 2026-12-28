@@ -88,6 +88,14 @@ public struct TerminalRowSnapshot: Sendable {
         osc8Resolver(column)
     }
 
+    public var visualColumnCount: Int {
+        columnToCharacterIndex?.count ?? text.count
+    }
+
+    internal var visualColumnMapping: [Int]? {
+        columnToCharacterIndex
+    }
+
     public func characterOffset(forGridColumn column: Int) -> Int? {
         guard column >= 0 else { return nil }
         if let columnToCharacterIndex {
@@ -120,18 +128,83 @@ public enum WrappedURLDetector {
         ".", ",", ";", "!", ")", "]", "}"
     ]
 
+    private struct PaneBounds: Equatable {
+        let leftBorder: Character?
+        let leftBorderCol: Int?
+        let rightBorder: Character?
+        let rightBorderCol: Int?
+    }
+
+    private struct RowVisualMetrics {
+        let chars: [Character]
+        let visualColumnCount: Int
+        let charStartCols: [Int]
+        let charEndCols: [Int]
+        private let columnMapping: [Int]?
+
+        init(snapshot: TerminalRowSnapshot) {
+            let chars = Array(snapshot.text)
+            self.chars = chars
+            self.columnMapping = snapshot.visualColumnMapping
+
+            if let mapping = snapshot.visualColumnMapping {
+                self.visualColumnCount = mapping.count
+
+                var startCols = Array(repeating: -1, count: chars.count)
+                var endCols = Array(repeating: -1, count: chars.count)
+
+                for (col, charIdx) in mapping.enumerated() {
+                    guard charIdx >= 0, charIdx < chars.count else { continue }
+                    if startCols[charIdx] == -1 {
+                        startCols[charIdx] = col
+                    }
+                    endCols[charIdx] = col + 1
+                }
+
+                for idx in 0..<chars.count where startCols[idx] == -1 {
+                    let fallbackStart = idx > 0 ? endCols[idx - 1] : 0
+                    startCols[idx] = fallbackStart
+                    endCols[idx] = fallbackStart + 1
+                }
+
+                self.charStartCols = startCols
+                self.charEndCols = endCols
+            } else {
+                let count = chars.count
+                self.visualColumnCount = count
+                self.charStartCols = Array(0..<count)
+                self.charEndCols = Array(1..<(count + 1))
+            }
+        }
+
+        func characterIndex(atVisualColumn column: Int) -> Int? {
+            guard column >= 0 else { return nil }
+            if let columnMapping {
+                guard column < columnMapping.count else { return nil }
+                let idx = columnMapping[column]
+                return (idx >= 0 && idx < chars.count) ? idx : nil
+            }
+            guard column < chars.count else { return nil }
+            return column
+        }
+    }
+
     private struct RowLayout {
         let chars: [Character]
+        let paneStartCharIndex: Int
+        let paneEndCharIndex: Int
+        let paneEndVisualCol: Int
         let leftBorder: Character?
-        let leftBorderIndex: Int?
-        let leftIndent: Int
-        let contentStart: Int
-        let contentEnd: Int
+        let leftBorderCol: Int?
+        let leftIndentVisualCols: Int
+        let contentStartCharIndex: Int
+        let contentEndCharIndex: Int
+        let contentEndVisualCol: Int
         let rightBorder: Character?
-        let rightBorderIndex: Int?
+        let rightBorderCol: Int?
 
         var hasContent: Bool {
-            contentStart < contentEnd
+            contentStartCharIndex < contentEndCharIndex
         }
     }
 
@@ -174,14 +247,20 @@ public enum WrappedURLDetector {
             break
         }
 
-        guard let targetCharOffset = rows[tappedRow].characterOffset(forGridColumn: tappedColumn),
-              targetCharOffset >= 0,
-              targetCharOffset < rows[tappedRow].text.count else {
+        let rowMetrics = rows.map(RowVisualMetrics.init)
+        guard let targetCharOffset = rowMetrics[tappedRow].characterIndex(atVisualColumn: tappedColumn) else {
             return nil
         }
 
-        let layouts = rows.map { parseLayout(for: $0.text) }
-        let windowWidth = rows.map { $0.text.count }.max() ?? 0
+        guard let paneBounds = detectPaneBounds(
+            in: rowMetrics[tappedRow],
+            aroundCharOffset: targetCharOffset
+        ) else {
+            return nil
+        }
+
+        let layouts = rowMetrics.map { parseLayout(for: $0, pane: paneBounds) }
+        let windowWidth = rowMetrics.map(\.visualColumnCount).max() ?? 0
 
         // 1. Expand across standard terminal soft-wrapped lines (`isWrappedFromPrevious == true`).
         var startRow = tappedRow
@@ -199,9 +278,11 @@ public enum WrappedURLDetector {
         var tuiJoinedBefore = Set<Int>()
         while startRow > 0, !rows[startRow].isWrappedFromPrevious {
             let prev = startRow - 1
-            if canLinkTUIContinuation(
-                previous: layouts[prev],
-                next: layouts[startRow],
+            if let prevLayout = layouts[prev],
+               let currentLayout = layouts[startRow],
+               canLinkTUIContinuation(
+                previous: prevLayout,
+                next: currentLayout,
                 windowWidth: windowWidth
             ) {
                 tuiJoinedBefore.insert(startRow)
@@ -220,11 +301,13 @@ public enum WrappedURLDetector {
             let next = endRow + 1
             if rows[next].isWrappedFromPrevious {
                 endRow = next
-            } else if canLinkTUIContinuation(
-                previous: layouts[endRow],
-                next: layouts[next],
-                windowWidth: windowWidth
-            ) {
+            } else if let currentLayout = layouts[endRow],
+                      let nextLayout = layouts[next],
+                      canLinkTUIContinuation(
+                        previous: currentLayout,
+                        next: nextLayout,
+                        windowWidth: windowWidth
+                      ) {
                 tuiJoinedBefore.insert(next)
                 endRow = next
             } else {
@@ -237,14 +320,24 @@ public enum WrappedURLDetector {
         var tappedOffsetInStitched: Int?
 
         for rowIndex in startRow...endRow {
-            let layout = layouts[rowIndex]
+            let metrics = rowMetrics[rowIndex]
             let isTUIContinuation = tuiJoinedBefore.contains(rowIndex)
             let isFollowedByTUIContinuation = tuiJoinedBefore.contains(rowIndex + 1)
 
-            let sliceStart = isTUIContinuation ? layout.contentStart : 0
-            let sliceEnd = (isFollowedByTUIContinuation || (isTUIContinuation && layout.rightBorder != nil))
-                ? layout.contentEnd
-                : layout.chars.count
+            let sliceStart: Int
+            let sliceEnd: Int
+            if isTUIContinuation, let layout = layouts[rowIndex] {
+                sliceStart = layout.contentStartCharIndex
+                sliceEnd = (isFollowedByTUIContinuation || layout.rightBorder != nil)
+                    ? layout.contentEndCharIndex
+                    : layout.paneEndCharIndex
+            } else if isFollowedByTUIContinuation, let layout = layouts[rowIndex] {
+                sliceStart = rows[rowIndex].isWrappedFromPrevious ? 0 : layout.paneStartCharIndex
+                sliceEnd = layout.contentEndCharIndex
+            } else {
+                sliceStart = 0
+                sliceEnd = metrics.chars.count
+            }
 
             guard sliceStart < sliceEnd else { continue }
 
@@ -252,7 +345,7 @@ public enum WrappedURLDetector {
                 if rowIndex == tappedRow && offset == targetCharOffset {
                     tappedOffsetInStitched = stitched.count
                 }
-                stitched.append(StitchedChar(char: layout.chars[offset], row: rowIndex, offsetInRow: offset))
+                stitched.append(StitchedChar(char: metrics.chars[offset], row: rowIndex, offsetInRow: offset))
             }
         }
 
@@ -318,7 +411,7 @@ public enum WrappedURLDetector {
     ) -> Bool {
         let neighborIndices = [tappedRow - 1, tappedRow + 1].filter { rows.indices.contains($0) }
         for neighbor in neighborIndices {
-            let colCount = rows[neighbor].text.count
+            let colCount = rows[neighbor].visualColumnCount
             for col in 0..<colCount {
                 if rows[neighbor].osc8Link(at: col) == url {
                     return true
@@ -328,59 +421,125 @@ public enum WrappedURLDetector {
         return false
     }
 
-    private static func parseLayout(for text: String) -> RowLayout {
-        let chars = Array(text)
-        let count = chars.count
-        var index = 0
-
-        // Leading spaces before an optional left TUI border.
-        while index < count && chars[index] == " " {
-            index += 1
+    private static func detectPaneBounds(
+        in metrics: RowVisualMetrics,
+        aroundCharOffset targetCharOffset: Int
+    ) -> PaneBounds? {
+        guard metrics.chars.indices.contains(targetCharOffset),
+              !verticalBorderChars.contains(metrics.chars[targetCharOffset]) else {
+            return nil
         }
 
         var leftBorder: Character?
-        var leftBorderIndex: Int?
-        var leftIndent = index
-
-        if index < count && verticalBorderChars.contains(chars[index]) {
-            leftBorder = chars[index]
-            leftBorderIndex = index
-            index += 1
-            let spacesStart = index
-            while index < count && chars[index] == " " {
-                index += 1
+        var leftBorderCol: Int?
+        var leftIdx = targetCharOffset - 1
+        while leftIdx >= 0 {
+            if verticalBorderChars.contains(metrics.chars[leftIdx]) {
+                leftBorder = metrics.chars[leftIdx]
+                leftBorderCol = metrics.charStartCols[leftIdx]
+                break
             }
-            leftIndent = index - spacesStart
-        }
-
-        let contentStart = index
-
-        // Detect an optional trailing vertical TUI border on the right side of the row.
-        var end = count
-        while end > contentStart && chars[end - 1] == " " {
-            end -= 1
+            leftIdx -= 1
         }
 
         var rightBorder: Character?
-        var rightBorderIndex: Int?
-        if end > contentStart && verticalBorderChars.contains(chars[end - 1]) {
-            rightBorder = chars[end - 1]
-            rightBorderIndex = end - 1
-            end -= 1
-            while end > contentStart && chars[end - 1] == " " {
-                end -= 1
+        var rightBorderCol: Int?
+        var rightIdx = targetCharOffset + 1
+        while rightIdx < metrics.chars.count {
+            if verticalBorderChars.contains(metrics.chars[rightIdx]) {
+                rightBorder = metrics.chars[rightIdx]
+                rightBorderCol = metrics.charStartCols[rightIdx]
+                break
             }
+            rightIdx += 1
+        }
+
+        return PaneBounds(
+            leftBorder: leftBorder,
+            leftBorderCol: leftBorderCol,
+            rightBorder: rightBorder,
+            rightBorderCol: rightBorderCol
+        )
+    }
+
+    private static func parseLayout(
+        for metrics: RowVisualMetrics,
+        pane: PaneBounds
+    ) -> RowLayout? {
+        let chars = metrics.chars
+
+        let paneStartCharIndex: Int
+        let paneStartVisualCol: Int
+        if let expectedLeftBorder = pane.leftBorder,
+           let expectedLeftCol = pane.leftBorderCol {
+            guard let leftIdx = metrics.characterIndex(atVisualColumn: expectedLeftCol),
+                  chars[leftIdx] == expectedLeftBorder,
+                  metrics.charStartCols[leftIdx] == expectedLeftCol else {
+                return nil
+            }
+            paneStartCharIndex = leftIdx + 1
+            paneStartVisualCol = metrics.charEndCols[leftIdx]
+        } else {
+            paneStartCharIndex = 0
+            paneStartVisualCol = 0
+        }
+
+        let paneEndCharIndex: Int
+        let paneEndVisualCol: Int
+        if let expectedRightBorder = pane.rightBorder,
+           let expectedRightCol = pane.rightBorderCol {
+            guard let rightIdx = metrics.characterIndex(atVisualColumn: expectedRightCol),
+                  chars[rightIdx] == expectedRightBorder,
+                  metrics.charStartCols[rightIdx] == expectedRightCol,
+                  rightIdx >= paneStartCharIndex else {
+                return nil
+            }
+            paneEndCharIndex = rightIdx
+            paneEndVisualCol = expectedRightCol
+        } else {
+            paneEndCharIndex = chars.count
+            paneEndVisualCol = metrics.visualColumnCount
+        }
+
+        for idx in paneStartCharIndex..<paneEndCharIndex {
+            if verticalBorderChars.contains(chars[idx]) {
+                return nil
+            }
+        }
+
+        var contentStart = paneStartCharIndex
+        while contentStart < paneEndCharIndex && chars[contentStart] == " " {
+            contentStart += 1
+        }
+
+        var contentEnd = paneEndCharIndex
+        while contentEnd > contentStart && chars[contentEnd - 1] == " " {
+            contentEnd -= 1
+        }
+
+        let leftIndentVisualCols: Int
+        let contentEndVisualCol: Int
+        if contentStart < contentEnd {
+            leftIndentVisualCols = metrics.charStartCols[contentStart] - paneStartVisualCol
+            contentEndVisualCol = metrics.charEndCols[contentEnd - 1]
+        } else {
+            leftIndentVisualCols = 0
+            contentEndVisualCol = paneStartVisualCol
         }
 
         return RowLayout(
             chars: chars,
-            leftBorder: leftBorder,
-            leftBorderIndex: leftBorderIndex,
-            leftIndent: leftIndent,
-            contentStart: contentStart,
-            contentEnd: end,
-            rightBorder: rightBorder,
-            rightBorderIndex: rightBorderIndex
+            paneStartCharIndex: paneStartCharIndex,
+            paneEndCharIndex: paneEndCharIndex,
+            paneEndVisualCol: paneEndVisualCol,
+            leftBorder: pane.leftBorder,
+            leftBorderCol: pane.leftBorderCol,
+            leftIndentVisualCols: leftIndentVisualCols,
+            contentStartCharIndex: contentStart,
+            contentEndCharIndex: contentEnd,
+            contentEndVisualCol: contentEndVisualCol,
+            rightBorder: pane.rightBorder,
+            rightBorderCol: pane.rightBorderCol
         )
     }
 
@@ -393,10 +552,10 @@ public enum WrappedURLDetector {
             return false
         }
 
-        // 1. Consistent left frame: same optional left border at the same column and same left indent.
+        // 1. Consistent left frame: same optional left border at the same visual column and same left indent.
         guard previous.leftBorder == next.leftBorder,
-              previous.leftBorderIndex == next.leftBorderIndex,
-              previous.leftIndent == next.leftIndent else {
+              previous.leftBorderCol == next.leftBorderCol,
+              previous.leftIndentVisualCols == next.leftIndentVisualCols else {
             return false
         }
 
@@ -404,19 +563,19 @@ public enum WrappedURLDetector {
         let rightEdge: Int
         let hasMatchedRightBorder = previous.rightBorder != nil
             && previous.rightBorder == next.rightBorder
-            && previous.rightBorderIndex == next.rightBorderIndex
+            && previous.rightBorderCol == next.rightBorderCol
 
-        if hasMatchedRightBorder, let borderCol = previous.rightBorderIndex {
+        if hasMatchedRightBorder, let borderCol = previous.rightBorderCol {
             rightEdge = borderCol
         } else {
-            rightEdge = max(previous.chars.count, windowWidth)
+            rightEdge = max(previous.paneEndVisualCol, windowWidth)
             guard rightEdge >= minimumTUIWrapWidth else {
                 return false
             }
         }
 
-        let edgeTolerance = min(4, max(2, previous.leftIndent + 1))
-        let trailingGap = rightEdge - previous.contentEnd
+        let edgeTolerance = min(4, max(2, previous.leftIndentVisualCols + 1))
+        let trailingGap = rightEdge - previous.contentEndVisualCol
         guard trailingGap >= 0 && trailingGap <= edgeTolerance else {
             return false
         }
@@ -424,18 +583,17 @@ public enum WrappedURLDetector {
         // 3. Previous row must end with an open URL-compatible character (never sentence punctuation
         //    or hard delimiters like quotes/brackets). A trailing `?` only continues into a query
         //    parameter token (`key=value`), not a new sentence after a question mark.
-        let prevLastChar = previous.chars[previous.contentEnd - 1]
+        let prevLastChar = previous.chars[previous.contentEndCharIndex - 1]
         guard !isHardDelimiter(prevLastChar),
-              !sentenceStopChars.contains(prevLastChar),
-              !verticalBorderChars.contains(prevLastChar) else {
+              !sentenceStopChars.contains(prevLastChar) else {
             return false
         }
         if prevLastChar == "?" {
-            var tokenEnd = next.contentStart
-            while tokenEnd < next.contentEnd && !isHardDelimiter(next.chars[tokenEnd]) {
+            var tokenEnd = next.contentStartCharIndex
+            while tokenEnd < next.contentEndCharIndex && !isHardDelimiter(next.chars[tokenEnd]) {
                 tokenEnd += 1
             }
-            let leadingToken = next.chars[next.contentStart..<tokenEnd]
+            let leadingToken = next.chars[next.contentStartCharIndex..<tokenEnd]
             guard leadingToken.contains("=") else {
                 return false
             }
@@ -443,9 +601,8 @@ public enum WrappedURLDetector {
 
         // 4. Next row must begin immediately at contentStart with valid URL continuation characters,
         //    NOT a new URL scheme (`http://`/`https://`), bullet marker, or delimiter.
-        let nextFirstChar = next.chars[next.contentStart]
+        let nextFirstChar = next.chars[next.contentStartCharIndex]
         guard !isHardDelimiter(nextFirstChar),
-              !verticalBorderChars.contains(nextFirstChar),
               !bulletLeadingChars.contains(nextFirstChar),
               isValidURLContinuationStart(nextFirstChar) else {
             return false
@@ -453,13 +610,13 @@ public enum WrappedURLDetector {
 
         // Reject markdown/list bullets like `- item`, `* item`, `+ item`.
         if (nextFirstChar == "-" || nextFirstChar == "*" || nextFirstChar == "+"),
-           next.contentStart + 1 < next.contentEnd,
-           next.chars[next.contentStart + 1].isWhitespace {
+           next.contentStartCharIndex + 1 < next.contentEndCharIndex,
+           next.chars[next.contentStartCharIndex + 1].isWhitespace {
             return false
         }
 
         // Do not join two separate stacked URLs.
-        if matchWebSchemePrefix(in: next.chars, at: next.contentStart) != nil {
+        if matchWebSchemePrefix(in: next.chars, at: next.contentStartCharIndex) != nil {
             return false
         }
 
@@ -587,11 +744,11 @@ public enum WrappedURLDetector {
     }
 
     private static func isHardDelimiter(_ ch: Character) -> Bool {
-        if ch.isWhitespace || ch.isNewline {
+        if ch.isWhitespace || ch.isNewline || verticalBorderChars.contains(ch) {
             return true
         }
         switch ch {
-        case "\"", "'", "`", "<", ">", "│", "┃", "║", "┆", "┇", "┊", "┋":
+        case "\"", "'", "`", "<", ">":
             return true
         default:
             return false

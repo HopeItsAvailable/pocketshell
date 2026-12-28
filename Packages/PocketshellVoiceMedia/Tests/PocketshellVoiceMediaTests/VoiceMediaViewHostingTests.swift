@@ -662,6 +662,38 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         XCTAssertTrue(partialSummary.contains("Remote write denied"))
         let partialImage = try XCTUnwrap(partialHarness.renderCGImage())
         XCTAssertTrue(imageContainsAccent(partialImage, match: Self.isCoralAccent))
+
+        var dismissedAllLoadFailed = false
+        await intakeSheet.performPhotoBatchUpload(
+            [],
+            preFailureReasons: [
+                "Photo Library error: iCloud download timed out",
+                "Could not load raw image data from Photo Library."
+            ],
+            onDismiss: { dismissedAllLoadFailed = true }
+        )
+        XCTAssertTrue(dismissedAllLoadFailed)
+        XCTAssertEqual(
+            coordinator.batchProgress,
+            MediaUploadBatchProgress(currentIndex: 2, totalCount: 2, completedCount: 0, failedCount: 2)
+        )
+        XCTAssertEqual(
+            coordinator.state,
+            .failed(message: "Failed to load 2 of 2 images: Photo Library error: iCloud download timed out")
+        )
+
+        var dismissedEmptySelection = false
+        await intakeSheet.performPhotoBatchUpload(
+            [],
+            preFailureReasons: [],
+            onDismiss: { dismissedEmptySelection = true }
+        )
+        XCTAssertTrue(dismissedEmptySelection)
+        XCTAssertNil(coordinator.batchProgress)
+        XCTAssertEqual(
+            coordinator.state,
+            .failed(message: "Could not load raw image data from Photo Library.")
+        )
     }
 
     // MARK: - Helpers

@@ -70,11 +70,6 @@ public struct TerminalScrollState: Equatable, Sendable {
         self.canScroll = canScroll
     }
 
-    /// True whenever the right-edge scrollbar should be visible and interactive.
-    public var isScrollbarVisible: Bool {
-        canScroll || mode.isRemoteScroll
-    }
-
     /// Compares states with a small floating-point tolerance to prevent redundant SwiftUI redraws.
     public func isApproximatelyEqual(to other: TerminalScrollState) -> Bool {
         mode == other.mode
@@ -148,18 +143,6 @@ public enum TerminalScrollEncoder {
         case .down:
             return 5
         }
-    }
-
-    /// SGR mouse-wheel escape sequence (`CSI <64;col;rowM` / `CSI <65;col;rowM`) using 0-based `col`/`row`.
-    public static func sgrMouseWheelSequence(
-        direction: TerminalScrollDirection,
-        col: Int,
-        row: Int
-    ) -> String {
-        let code = direction == .up ? 64 : 65
-        let col1Based = max(0, col) + 1
-        let row1Based = max(0, row) + 1
-        return "\u{1B}[<\(code);\(col1Based);\(row1Based)M"
     }
 
     /// Alternate-screen cursor key fallback when the remote app has not enabled mouse reporting.

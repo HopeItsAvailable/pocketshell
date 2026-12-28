@@ -434,4 +434,201 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(bulletMatch?.isMultiLine, false)
         XCTAssertNil(WrappedURLDetector.detectURL(in: bulletNextRows, tappedRow: 1, tappedColumn: 5))
     }
+
+    func testSplitPaneTUIWrappedURLStaysScopedToTappedPane() {
+        let expectedRight = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3"
+        let rightPaneRows = [
+            TerminalRowSnapshot(
+                text: "  agent-1 │ https://windows-20.tail41b962.ts.net:8443/ses",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  agent-2 │ sion/00d428432944c9f3                        ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let tapRightRow0 = WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 0, tappedColumn: 20)
+        XCTAssertEqual(tapRightRow0?.url.absoluteString, expectedRight)
+        XCTAssertEqual(tapRightRow0?.isMultiLine, true)
+
+        let tapRightRow1 = WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 1, tappedColumn: 14)
+        XCTAssertEqual(tapRightRow1?.url.absoluteString, expectedRight)
+        XCTAssertEqual(tapRightRow1?.isMultiLine, true)
+
+        XCTAssertNil(WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 0, tappedColumn: 4))
+        XCTAssertNil(WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 1, tappedColumn: 4))
+        XCTAssertNil(WrappedURLDetector.detectURL(in: rightPaneRows, tappedRow: 0, tappedColumn: 10))
+
+        let expectedLeft = "https://windows-20.tail41b962.ts.net/session/abc123"
+        let leftPaneRows = [
+            TerminalRowSnapshot(
+                text: "https://windows-20.tail41b962.ts.net/se│ right pane      ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "ssion/abc123                           │ more right      ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let tapLeftRow0 = WrappedURLDetector.detectURL(in: leftPaneRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(tapLeftRow0?.url.absoluteString, expectedLeft)
+        XCTAssertEqual(tapLeftRow0?.isMultiLine, true)
+
+        let tapLeftRow1 = WrappedURLDetector.detectURL(in: leftPaneRows, tappedRow: 1, tappedColumn: 5)
+        XCTAssertEqual(tapLeftRow1?.url.absoluteString, expectedLeft)
+        XCTAssertEqual(tapLeftRow1?.isMultiLine, true)
+
+        XCTAssertNil(WrappedURLDetector.detectURL(in: leftPaneRows, tappedRow: 0, tappedColumn: 44))
+
+        let expectedMiddle = "https://windows-20.tail41b962.ts.net/session/middle99"
+        let threePaneRows = [
+            TerminalRowSnapshot(
+                text: "left │ https://windows-20.tail41b962.ts.net/se │ right",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "pane │ ssion/middle99                          │ panel",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let tapMidRow0 = WrappedURLDetector.detectURL(in: threePaneRows, tappedRow: 0, tappedColumn: 15)
+        XCTAssertEqual(tapMidRow0?.url.absoluteString, expectedMiddle)
+        XCTAssertEqual(tapMidRow0?.isMultiLine, true)
+
+        let tapMidRow1 = WrappedURLDetector.detectURL(in: threePaneRows, tappedRow: 1, tappedColumn: 10)
+        XCTAssertEqual(tapMidRow1?.url.absoluteString, expectedMiddle)
+        XCTAssertEqual(tapMidRow1?.isMultiLine, true)
+
+        let splitBelowRows = [
+            TerminalRowSnapshot(
+                text: "  https://windows-20.tail41b962.ts.net:8443/se",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  agent-2 │ sion/00d428432944c9f3             ",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let noCrossStitch = WrappedURLDetector.detectURL(in: splitBelowRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(noCrossStitch?.url.absoluteString, "https://windows-20.tail41b962.ts.net:8443/se")
+        XCTAssertEqual(noCrossStitch?.isMultiLine, false)
+    }
+
+    func testWideCharactersPreserveVisualColumnAlignmentInTUIWrapAndMultiLineOSC8() throws {
+        let row0Text = "│ 🔗 https://windows-20.tail41b962.ts.net/se │"
+        let row0Widths = row0Text.map { $0 == "🔗" ? 2 : 1 }
+        let row1Text = "│ ssion/00d428432944c9f3                     │"
+        let row1Widths = Array(repeating: 1, count: row1Text.count)
+
+        let boxedWideRows = [
+            TerminalRowSnapshot(
+                text: row0Text,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: row0Widths)
+            ),
+            TerminalRowSnapshot(
+                text: row1Text,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: row1Widths)
+            )
+        ]
+
+        let expected = "https://windows-20.tail41b962.ts.net/session/00d428432944c9f3"
+        let tapRow0 = WrappedURLDetector.detectURL(in: boxedWideRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(tapRow0?.url.absoluteString, expected)
+        XCTAssertEqual(tapRow0?.isMultiLine, true)
+
+        let tapRow1 = WrappedURLDetector.detectURL(in: boxedWideRows, tappedRow: 1, tappedColumn: 6)
+        XCTAssertEqual(tapRow1?.url.absoluteString, expected)
+        XCTAssertEqual(tapRow1?.isMultiLine, true)
+
+        let splitRow0Text = "  🤖 bot │ https://windows-20.tail41b962.ts.net:8443/ses"
+        let splitRow0Widths = splitRow0Text.map { $0 == "🤖" ? 2 : 1 }
+        let splitRow1Text = "  agent2 │ sion/00d428432944c9f3                        "
+        let splitRow1Widths = Array(repeating: 1, count: splitRow1Text.count)
+
+        let wideSplitRows = [
+            TerminalRowSnapshot(
+                text: splitRow0Text,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: splitRow0Widths)
+            ),
+            TerminalRowSnapshot(
+                text: splitRow1Text,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: splitRow1Widths)
+            )
+        ]
+        let expectedSplit = "https://windows-20.tail41b962.ts.net:8443/session/00d428432944c9f3"
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: wideSplitRows, tappedRow: 0, tappedColumn: 20)?.url.absoluteString,
+            expectedSplit
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: wideSplitRows, tappedRow: 1, tappedColumn: 14)?.url.absoluteString,
+            expectedSplit
+        )
+
+        let osc8Target = try XCTUnwrap(URL(string: "https://pocketshell.dev/wide-osc8"))
+        let osc8Row0Text = "🔗🔗🔗🔗🔗🔗🔗🔗 link"
+        let osc8Row0Widths = osc8Row0Text.map { $0 == "🔗" ? 2 : 1 }
+        let osc8Row1Text = "🔗🔗🔗🔗🔗🔗🔗🔗 more"
+        let osc8Row1Widths = osc8Row1Text.map { $0 == "🔗" ? 2 : 1 }
+        let osc8Rows = [
+            TerminalRowSnapshot(
+                text: osc8Row0Text,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: osc8Row0Widths),
+                osc8Links: [17: osc8Target, 18: osc8Target, 19: osc8Target, 20: osc8Target]
+            ),
+            TerminalRowSnapshot(
+                text: osc8Row1Text,
+                isWrappedFromPrevious: false,
+                columnToCharacterIndex: TerminalRowSnapshot.columnMapping(forCellWidths: osc8Row1Widths),
+                osc8Links: [17: osc8Target, 18: osc8Target, 19: osc8Target, 20: osc8Target]
+            )
+        ]
+
+        let osc8Match = WrappedURLDetector.detectURL(in: osc8Rows, tappedRow: 0, tappedColumn: 18)
+        XCTAssertEqual(osc8Match?.url, osc8Target)
+        XCTAssertEqual(osc8Match?.source, .osc8)
+        XCTAssertEqual(osc8Match?.isMultiLine, true)
+    }
+
+    func testASCIIPipeHardDelimiterAndSoftWrapAfterLiteralPipe() {
+        let asciiBoxed = [
+            TerminalRowSnapshot(
+                text: "|https://example.com/path|",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let boxedMatch = WrappedURLDetector.detectURL(in: asciiBoxed, tappedRow: 0, tappedColumn: 10)
+        XCTAssertEqual(boxedMatch?.url.absoluteString, "https://example.com/path")
+        XCTAssertEqual(boxedMatch?.isMultiLine, false)
+
+        let softWrappedAfterPipe = [
+            TerminalRowSnapshot(
+                text: "cmd | https://example.com/very/long/path/",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "segment-two/item",
+                isWrappedFromPrevious: true
+            )
+        ]
+
+        let expected = "https://example.com/very/long/path/segment-two/item"
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: softWrappedAfterPipe, tappedRow: 0, tappedColumn: 14)?.url.absoluteString,
+            expected
+        )
+        XCTAssertEqual(
+            WrappedURLDetector.detectURL(in: softWrappedAfterPipe, tappedRow: 1, tappedColumn: 4)?.url.absoluteString,
+            expected
+        )
+    }
 }

@@ -138,19 +138,6 @@ final class TerminalScrollEngineTests: XCTestCase {
         XCTAssertEqual(TerminalScrollEncoder.mouseWheelButton(for: .down), 5)
 
         XCTAssertEqual(
-            TerminalScrollEncoder.sgrMouseWheelSequence(direction: .up, col: 0, row: 0),
-            "\u{1B}[<64;1;1M"
-        )
-        XCTAssertEqual(
-            TerminalScrollEncoder.sgrMouseWheelSequence(direction: .down, col: 19, row: 9),
-            "\u{1B}[<65;20;10M"
-        )
-        XCTAssertEqual(
-            TerminalScrollEncoder.sgrMouseWheelSequence(direction: .up, col: -5, row: -2),
-            "\u{1B}[<64;1;1M"
-        )
-
-        XCTAssertEqual(
             TerminalScrollEncoder.alternateScrollArrowSequence(direction: .up, applicationCursor: false),
             "\u{1B}[A"
         )
@@ -228,17 +215,15 @@ final class TerminalScrollEngineTests: XCTestCase {
         )
     }
 
-    func testScrollStateVisibilityAndApproximateEquality() {
+    func testScrollStateApproximateEquality() {
         let idle = TerminalScrollState.idle
-        XCTAssertFalse(idle.isScrollbarVisible)
-
         let scrollable = TerminalScrollState(
             mode: .normalScrollback,
             position: 0.5,
             thumbProportion: 0.2,
             canScroll: true
         )
-        XCTAssertTrue(scrollable.isScrollbarVisible)
+        XCTAssertFalse(idle.isApproximatelyEqual(to: scrollable))
 
         let jittered = TerminalScrollState(
             mode: .normalScrollback,
@@ -262,7 +247,7 @@ final class TerminalScrollEngineTests: XCTestCase {
             thumbProportion: 0.25,
             canScroll: false
         )
-        XCTAssertTrue(remoteTUI.isScrollbarVisible)
+        XCTAssertFalse(idle.isApproximatelyEqual(to: remoteTUI))
     }
 
     // MARK: - Live PocketshellTerminalView + TerminalViewBridge Integration (iOS)

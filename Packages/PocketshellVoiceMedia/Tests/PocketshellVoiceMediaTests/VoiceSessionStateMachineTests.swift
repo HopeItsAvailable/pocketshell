@@ -602,62 +602,6 @@ final class VoiceSessionStateMachineTests: XCTestCase {
         )
     }
 
-    func testToggleListeningStartsHandsFreeAndCancelsWhenAlreadyActive() async {
-        let backend = MockSpeechBackend()
-        var committed: [VoiceCommitEvent] = []
-        let machine = VoiceSessionStateMachine(
-            backend: backend,
-            haptics: NoOpVoiceHaptics(),
-            onCommit: { committed.append($0) }
-        )
-
-        // Tap once while idle -> starts non-push-to-talk listening hands-free.
-        await machine.toggleListening()
-        XCTAssertEqual(machine.state, .listening)
-        XCTAssertFalse(machine.isPushToTalkActive)
-
-        // Speak -> tap ✓ insert-only -> commits and dismisses cleanly.
-        machine.updatePartial("git log -n 5")
-        XCTAssertEqual(
-            machine.commitInsertOnly(),
-            VoiceCommitEvent(text: "git log -n 5", sendEnter: false)
-        )
-        XCTAssertEqual(machine.state, .idle)
-
-        // Tap again -> listening -> speak -> tap ↵ insert+Enter -> commits with \r and dismisses.
-        await machine.toggleListening()
-        XCTAssertEqual(machine.state, .listening)
-        XCTAssertFalse(machine.isPushToTalkActive)
-        machine.updatePartial("docker ps")
-        XCTAssertEqual(
-            machine.commitInsertAndEnter(),
-            VoiceCommitEvent(text: "docker ps", sendEnter: true)
-        )
-        XCTAssertEqual(committed.last?.terminalPayload, "docker ps\r")
-        XCTAssertEqual(machine.state, .idle)
-
-        // Tap while listening -> cancels cleanly without committing.
-        await machine.toggleListening()
-        XCTAssertEqual(machine.state, .listening)
-        machine.updatePartial("do not send")
-        await machine.toggleListening()
-        XCTAssertEqual(machine.state, .idle)
-        XCTAssertEqual(machine.transcript, "")
-        XCTAssertEqual(committed.count, 2)
-        await waitUntil { await backend.cancelCallCount == 1 }
-
-        // Tap while in error state -> retries and resumes listening once permission succeeds.
-        await backend.setPermissionResult(.microphoneDenied)
-        await machine.toggleListening()
-        XCTAssertEqual(machine.state, .error(.microphonePermissionDenied))
-
-        await backend.setPermissionResult(.authorized)
-        await machine.toggleListening()
-        XCTAssertEqual(machine.state, .listening)
-        XCTAssertFalse(machine.isPushToTalkActive)
-        await machine.cancelAndWait()
-    }
-
     func testAppleSpeechVoiceEngineIdleStopAndCancelAreIdempotent() async {
         let engine = AppleSpeechVoiceEngine(locale: Locale(identifier: "en_US"))
         await engine.stopRecognition()

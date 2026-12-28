@@ -156,6 +156,7 @@ public struct TerminalScrollbarOverlay: View {
     public let onScrubPosition: (Double) -> Void
     public let onRemoteScroll: (TerminalScrollbarDirection, Int) -> Void
 
+    @GestureState private var isGestureActive = false
     @State private var isDragging = false
     @State private var activeDragPosition: Double?
     @State private var grabOffsetInThumb: CGFloat?
@@ -242,6 +243,9 @@ public struct TerminalScrollbarOverlay: View {
                     .contentShape(Rectangle())
                     .highPriorityGesture(
                         DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                            .updating($isGestureActive) { _, state, _ in
+                                state = true
+                            }
                             .onChanged { value in
                                 handleDragChanged(
                                     value: value,
@@ -250,7 +254,7 @@ public struct TerminalScrollbarOverlay: View {
                                 )
                             }
                             .onEnded { _ in
-                                handleDragEnded()
+                                resetDragState(animated: isRemoteScrollMode)
                             }
                     )
                 }
@@ -266,6 +270,19 @@ public struct TerminalScrollbarOverlay: View {
                     .frame(width: Self.touchStripWidth)
                     .allowsHitTesting(false)
             }
+        }
+        .onChange(of: isGestureActive) { _, active in
+            if !active {
+                resetDragState(animated: isRemoteScrollMode)
+            }
+        }
+        .onChange(of: isVisible) { _, visible in
+            if !visible {
+                resetDragState(animated: false)
+            }
+        }
+        .onChange(of: isRemoteScrollMode) { _, _ in
+            resetDragState(animated: false)
         }
     }
 
@@ -374,13 +391,21 @@ public struct TerminalScrollbarOverlay: View {
         }
     }
 
-    private func handleDragEnded() {
+    private func resetDragState(animated: Bool) {
+        guard isDragging
+            || activeDragPosition != nil
+            || grabOffsetInThumb != nil
+            || lastDragY != nil
+            || remoteRemainder != 0
+            || lastEdgeHaptic != 0 else {
+            return
+        }
         isDragging = false
         grabOffsetInThumb = nil
         lastDragY = nil
         remoteRemainder = 0
         lastEdgeHaptic = 0
-        if isRemoteScrollMode {
+        if animated {
             withAnimation(.spring(response: 0.26, dampingFraction: 0.82)) {
                 activeDragPosition = nil
             }
