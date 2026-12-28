@@ -11,6 +11,7 @@ import PocketshellVoiceMedia
 final class TerminalTabSession: Identifiable {
     let id: UUID
     var host: HostProfile
+    let transport: any TerminalTransportProtocol
     let controller: TerminalSessionController
     let terminalBridge: TerminalViewBridge
     let uploadCoordinator: MediaUploadCoordinator
@@ -27,12 +28,14 @@ final class TerminalTabSession: Identifiable {
     init(
         id: UUID = UUID(),
         host: HostProfile,
+        transport: any TerminalTransportProtocol,
         controller: TerminalSessionController,
         terminalBridge: TerminalViewBridge = TerminalViewBridge(),
         uploadCoordinator: MediaUploadCoordinator
     ) {
         self.id = id
         self.host = host
+        self.transport = transport
         self.controller = controller
         self.terminalBridge = terminalBridge
         self.uploadCoordinator = uploadCoordinator
@@ -114,7 +117,10 @@ final class TerminalTabSession: Identifiable {
         let trimmedSource = pathRewrite.sftpPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedDir = requestedDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmedSource.hasPrefix("~"), trimmedDir.hasPrefix("~") {
-            return RemotePathBuilder.join(directory: trimmedDir, filename: filename)
+            let tildeCandidate = RemotePathBuilder.join(directory: trimmedDir, filename: filename)
+            if RemotePathFormatter.rewrite(tildeCandidate, config: pathRewrite) != tildeCandidate {
+                return tildeCandidate
+            }
         }
 
         return remoteSFTPPath

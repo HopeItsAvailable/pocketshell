@@ -173,14 +173,6 @@ final class PocketshellWorkspaceStore {
         }
     }
 
-    func reloadHosts() {
-        do {
-            hosts = try hostStore.loadHosts()
-        } catch {
-            globalAlertError = error.localizedDescription
-        }
-    }
-
     func presentAddHost() {
         cleanupAbandonedStagedKeyIfNeeded()
         editorSession = HostEditorSession(
@@ -244,7 +236,6 @@ final class PocketshellWorkspaceStore {
                 from: draft,
                 existing: existing,
                 stagedGeneratedKeyID: stagedKeyID,
-                defaultAutoReconnect: settings.autoReconnect,
                 hostStore: hostStore
             )
             try hostStore.saveHost(profile)
@@ -396,6 +387,7 @@ final class PocketshellWorkspaceStore {
         let session = TerminalTabSession(
             id: sessionID,
             host: profile,
+            transport: transport,
             controller: controller,
             terminalBridge: bridge,
             uploadCoordinator: uploadCoordinator
@@ -409,6 +401,10 @@ final class PocketshellWorkspaceStore {
             self?.sendSequence(formattedPath, to: sessionID)
         }
 
+        for existingSession in sessions {
+            existingSession.terminalBridge.dismissKeyboard()
+        }
+
         sessions.append(session)
         activeSessionID = sessionID
         isShowingWorkspace = true
@@ -420,7 +416,19 @@ final class PocketshellWorkspaceStore {
 
     func selectTab(_ sessionID: UUID) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
-        activeSessionID = sessionID
+        let previousSession = activeSession
+        if previousSession?.id != sessionID {
+            let shouldTransferFocus = previousSession?.terminalBridge.isKeyboardFocused ?? false
+            for existingSession in sessions where existingSession.id != sessionID {
+                existingSession.terminalBridge.dismissKeyboard()
+            }
+            activeSessionID = sessionID
+            if shouldTransferFocus {
+                session.terminalBridge.focusKeyboard()
+            }
+        } else {
+            activeSessionID = sessionID
+        }
         session.hasUnreadOutput = false
         isShowingWorkspace = true
     }
@@ -432,6 +440,7 @@ final class PocketshellWorkspaceStore {
         session.cancelLifecycle()
         hostKeyPrompter.cancelChallenges(for: sessionID)
         session.uploadCoordinator.dismiss()
+        session.terminalBridge.dismissKeyboard()
         session.terminalBridge.reset()
 
         if activeSessionID == sessionID {
@@ -472,7 +481,9 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.dismissError()
         isMediaIntakePresented = false
         isNewTabHostPickerPresented = false
-        activeSession?.terminalBridge.dismissKeyboard()
+        for session in sessions {
+            session.terminalBridge.dismissKeyboard()
+        }
         isShowingWorkspace = false
     }
 
@@ -496,6 +507,9 @@ final class PocketshellWorkspaceStore {
 
             session.lifecycleAttemptID &+= 1
             let attemptID = session.lifecycleAttemptID
+            var effectiveProfile = session.host
+            effectiveProfile.autoReconnect = true
+
             session.lifecycleTask = Task { @MainActor [weak self, weak session] in
                 guard let self, let session else { return }
                 defer {
@@ -504,9 +518,37 @@ final class PocketshellWorkspaceStore {
                         session.lifecycleTask = nil
                     }
                 }
-                let didReconnect = await session.controller.handleSceneDidBecomeActive()
-                if didReconnect && session.lifecycleAttemptID == attemptID {
-                    session.lastErrorMessage = nil
+                if session.controller.activeProfile == effectiveProfile {
+                    let didReconnect = await session.controller.handleSceneDidBecomeActive()
+                    if didReconnect && session.lifecycleAttemptID == attemptID {
+                        session.lastErrorMessage = nil
+                    }
+                } else {
+                    let alive = await session.transport.isConnectionAlive()
+                    guard session.lifecycleAttemptID == attemptID,
+                          session.controller.state != .connecting,
+                          session.controller.state != .reconnecting else {
+                        return
+                    }
+                    if alive && session.controller.state.isConnected {
+                        return
+                    }
+                    var latestProfile = session.host
+                    latestProfile.autoReconnect = true
+                    do {
+                        try await session.controller.connect(
+                            to: latestProfile,
+                            initialSize: session.controller.lastTerminalSize
+                        )
+                        if session.lifecycleAttemptID == attemptID {
+                            session.lastErrorMessage = nil
+                        }
+                    } catch is CancellationError {
+                    } catch {
+                        if session.lifecycleAttemptID == attemptID {
+                            session.lastErrorMessage = error.localizedDescription
+                        }
+                    }
                 }
             }
         }
@@ -536,7 +578,9 @@ final class PocketshellWorkspaceStore {
 
     func sendTerminalInput(_ data: Data, for sessionID: UUID) {
         guard !data.isEmpty,
-              let session = sessions.first(where: { $0.id == sessionID }) else {
+              isShowingWorkspace,
+              let session = activeSession,
+              session.id == sessionID else {
             return
         }
 
@@ -603,7 +647,7 @@ final class PocketshellWorkspaceStore {
     }
 
     func handleURLTap(_ match: DetectedURLMatch, for sessionID: UUID) {
-        guard activeSessionID == sessionID || activeSession?.id == sessionID else {
+        guard isShowingWorkspace, activeSession?.id == sessionID else {
             return
         }
         if let payload = URLConfirmationAdapter.makePayload(from: match) {
@@ -656,12 +700,16 @@ final class PocketshellWorkspaceStore {
 
     func handlePinchFontSizeChange(_ newSize: Double) {
         let clamped = min(max(newSize, 10.0), 24.0)
-        if abs(settings.fontSize - clamped) >= 0.25 {
+        let settingsChanged = abs(settings.fontSize - clamped) >= 0.25
+        let outOfBounds = abs(newSize - clamped) >= 0.01
+        guard settingsChanged || outOfBounds else { return }
+
+        if settingsChanged {
             settings.fontSize = clamped
-            preferencesStore.saveSettings(settings)
-            for session in sessions {
-                session.terminalBridge.applyFontSize(clamped)
-            }
+        }
+        preferencesStore.saveSettings(settings)
+        for session in sessions {
+            session.terminalBridge.applyFontSize(clamped)
         }
     }
 
@@ -675,7 +723,7 @@ final class PocketshellWorkspaceStore {
 
         let attemptID = session.lifecycleAttemptID
         var effectiveProfile = session.host
-        effectiveProfile.autoReconnect = settings.autoReconnect && session.host.autoReconnect
+        effectiveProfile.autoReconnect = true
         let initialSize = session.terminalBridge.currentSize()
 
         session.lifecycleTask = Task { @MainActor [weak self, weak session] in

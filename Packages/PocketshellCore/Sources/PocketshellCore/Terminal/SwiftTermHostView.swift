@@ -32,10 +32,14 @@ import UIKit
 /// Imperative bridge allowing SwiftUI parents to feed PTY bytes and control focus on `SwiftTerm.TerminalView`.
 @MainActor
 public final class TerminalViewBridge {
-    fileprivate weak var terminalView: TerminalView?
+    fileprivate var terminalView: TerminalView?
     private var pendingChunks: [Data] = []
 
     public init() {}
+
+    public var isKeyboardFocused: Bool {
+        terminalView?.isFirstResponder == true
+    }
 
     public func feed(_ data: Data) {
         guard !data.isEmpty else { return }
@@ -62,7 +66,7 @@ public final class TerminalViewBridge {
     public func applyFontSize(_ size: Double) {
         let clamped = TerminalFontPreferences.clamp(size)
         guard let terminalView else { return }
-        if abs(Double(terminalView.font.pointSize) - clamped) >= 0.25 {
+        if abs(Double(terminalView.font.pointSize) - clamped) >= 0.01 {
             terminalView.font = UIFont.monospacedSystemFont(
                 ofSize: CGFloat(clamped),
                 weight: .regular
@@ -75,6 +79,7 @@ public final class TerminalViewBridge {
     }
 
     public func reset() {
+        terminalView?.resignFirstResponder()
         pendingChunks.removeAll()
         terminalView = nil
     }
@@ -147,23 +152,39 @@ public struct SwiftTermHostView: UIViewRepresentable {
 
     public func makeUIView(context: Context) -> TerminalView {
         let fontSize = TerminalFontPreferences.loadFontSize(from: userDefaults)
-        let font = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
-        let options = TerminalOptions(
-            termName: "xterm-256color",
-            scrollback: Self.scrollbackLines
-        )
+        let terminalView: TerminalView
+        if let existingView = bridge.terminalView {
+            if existingView.superview != nil {
+                existingView.removeFromSuperview()
+            }
+            if abs(Double(existingView.font.pointSize) - fontSize) >= 0.01 {
+                existingView.font = UIFont.monospacedSystemFont(
+                    ofSize: CGFloat(fontSize),
+                    weight: .regular
+                )
+            }
+            terminalView = existingView
+        } else {
+            let font = UIFont.monospacedSystemFont(ofSize: CGFloat(fontSize), weight: .regular)
+            let options = TerminalOptions(
+                termName: "xterm-256color",
+                scrollback: Self.scrollbackLines
+            )
 
-        let terminalView = TerminalView(frame: .zero, font: font, options: options)
+            let newView = TerminalView(frame: .zero, font: font, options: options)
+            newView.allowMouseReporting = true
+            newView.linkReporting = .none
+            newView.keyboardAppearance = .dark
+            newView.autocorrectionType = .no
+            newView.autocapitalizationType = .none
+            newView.spellCheckingType = .no
+            newView.smartQuotesType = .no
+            newView.smartDashesType = .no
+            newView.smartInsertDeleteType = .no
+            terminalView = newView
+        }
+
         terminalView.terminalDelegate = context.coordinator
-        terminalView.allowMouseReporting = true
-        terminalView.linkReporting = .none
-        terminalView.keyboardAppearance = .dark
-        terminalView.autocorrectionType = .no
-        terminalView.autocapitalizationType = .none
-        terminalView.spellCheckingType = .no
-        terminalView.smartQuotesType = .no
-        terminalView.smartDashesType = .no
-        terminalView.smartInsertDeleteType = .no
 
         applyTheme(theme, to: terminalView)
         context.coordinator.appliedThemeID = theme.id
@@ -176,6 +197,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         )
         pinchGesture.delegate = context.coordinator
         terminalView.addGestureRecognizer(pinchGesture)
+        context.coordinator.pinchGestureRecognizer = pinchGesture
 
         let urlTapGesture = UITapGestureRecognizer(
             target: context.coordinator,
@@ -185,9 +207,27 @@ public struct SwiftTermHostView: UIViewRepresentable {
         urlTapGesture.cancelsTouchesInView = false
         urlTapGesture.delegate = context.coordinator
         terminalView.addGestureRecognizer(urlTapGesture)
+        context.coordinator.urlTapGestureRecognizer = urlTapGesture
 
         bridge.attach(terminalView)
+        terminalView.setNeedsDisplay()
         return terminalView
+    }
+
+    public static func dismantleUIView(_ uiView: TerminalView, coordinator: Coordinator) {
+        if let pinchGesture = coordinator.pinchGestureRecognizer {
+            uiView.removeGestureRecognizer(pinchGesture)
+            coordinator.pinchGestureRecognizer = nil
+        }
+        if let urlTapGesture = coordinator.urlTapGestureRecognizer {
+            uiView.removeGestureRecognizer(urlTapGesture)
+            coordinator.urlTapGestureRecognizer = nil
+        }
+        if (uiView.terminalDelegate as AnyObject?) === coordinator {
+            uiView.resignFirstResponder()
+            uiView.terminalDelegate = nil
+        }
+        coordinator.terminalView = nil
     }
 
     public func updateUIView(_ uiView: TerminalView, context: Context) {
@@ -229,6 +269,8 @@ public struct SwiftTermHostView: UIViewRepresentable {
         var onFontSizeChange: (@MainActor (Double) -> Void)?
 
         weak var terminalView: TerminalView?
+        weak var pinchGestureRecognizer: UIPinchGestureRecognizer?
+        weak var urlTapGestureRecognizer: UITapGestureRecognizer?
         var appliedThemeID: String?
         var baseFontSize: CGFloat = CGFloat(TerminalFontPreferences.defaultFontSize)
         private var pinchStartFontSize: CGFloat = CGFloat(TerminalFontPreferences.defaultFontSize)

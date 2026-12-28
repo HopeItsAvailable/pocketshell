@@ -90,7 +90,6 @@ enum HostProfileAdapter {
         from draft: HostDraft,
         existing: HostProfile?,
         stagedGeneratedKeyID: String?,
-        defaultAutoReconnect: Bool,
         hostStore: any HostStoreProtocol
     ) throws -> (profile: HostProfile, supersededAuthMethod: AuthMethod?) {
         let hostID = draft.id ?? existing?.id ?? UUID()
@@ -157,7 +156,7 @@ enum HostProfileAdapter {
             remoteUploadDirectory: trimmedUploadDir.isEmpty ? "~/.term-uploads" : trimmedUploadDir,
             pathRewriteRule: rewriteRule,
             themeID: draft.themeID,
-            autoReconnect: existing?.autoReconnect ?? defaultAutoReconnect
+            autoReconnect: true
         )
 
         let superseded: AuthMethod?

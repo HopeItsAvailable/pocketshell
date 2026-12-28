@@ -15,6 +15,14 @@ final class HostKeyPromptCoordinator {
 
     private(set) var pendingChallenge: HostKeyChallenge?
     private var queue: [PendingEntry] = []
+    @ObservationIgnored
+    private var promotionTask: Task<Void, Never>?
+    @ObservationIgnored
+    private let promotionDelay: Duration
+
+    init(promotionDelay: Duration = .milliseconds(350)) {
+        self.promotionDelay = promotionDelay
+    }
 
     func prompt(
         for challenge: HostKeyChallenge,
@@ -33,7 +41,9 @@ final class HostKeyPromptCoordinator {
                         continuation: continuation
                     )
                 )
-                syncPendingChallenge()
+                if pendingChallenge == nil && promotionTask == nil {
+                    pendingChallenge = queue.first?.challenge
+                }
             }
         } onCancel: {
             Task { @MainActor [weak self] in
@@ -47,36 +57,53 @@ final class HostKeyPromptCoordinator {
             return
         }
         let entry = queue.remove(at: index)
-        syncPendingChallenge()
+        if pendingChallenge?.id == challengeID {
+            pendingChallenge = nil
+            scheduleNextPromotion()
+        }
         entry.continuation.resume(returning: decision)
     }
 
     func cancelChallenges(for sessionID: UUID) {
         var cancelled: [PendingEntry] = []
+        let activeID = pendingChallenge?.id
+        var cancelledActive = false
         queue.removeAll { entry in
             if entry.sessionID == sessionID {
+                if entry.challenge.id == activeID {
+                    cancelledActive = true
+                }
                 cancelled.append(entry)
                 return true
             }
             return false
         }
-        syncPendingChallenge()
+        if cancelledActive {
+            pendingChallenge = nil
+            scheduleNextPromotion()
+        } else if pendingChallenge == nil && promotionTask == nil {
+            pendingChallenge = queue.first?.challenge
+        }
         for entry in cancelled {
             entry.continuation.resume(returning: .reject)
         }
     }
 
-    func resetAll() {
-        let remaining = queue
-        queue.removeAll()
-        pendingChallenge = nil
-        for entry in remaining {
-            entry.continuation.resume(returning: .reject)
+    private func scheduleNextPromotion() {
+        promotionTask?.cancel()
+        let delay = promotionDelay
+        promotionTask = Task { @MainActor [weak self] in
+            if delay > .zero {
+                try? await Task.sleep(for: delay)
+            } else {
+                await Task.yield()
+            }
+            guard let self, !Task.isCancelled else { return }
+            self.promotionTask = nil
+            if self.pendingChallenge == nil {
+                self.pendingChallenge = self.queue.first?.challenge
+            }
         }
-    }
-
-    private func syncPendingChallenge() {
-        pendingChallenge = queue.first?.challenge
     }
 
     static func challengeMessage(for challenge: HostKeyChallenge) -> String {

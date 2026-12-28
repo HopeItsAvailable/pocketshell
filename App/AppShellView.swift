@@ -11,6 +11,7 @@ struct AppShellView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var store: PocketshellWorkspaceStore
+    @State private var presentedHostKeyChallengeID: UUID?
 
     init(store: PocketshellWorkspaceStore) {
         _store = State(initialValue: store)
@@ -123,8 +124,13 @@ struct AppShellView: View {
             isPresented: Binding(
                 get: { store.hostKeyPrompter.pendingChallenge != nil },
                 set: { isPresented in
-                    if !isPresented, let id = store.hostKeyPrompter.pendingChallenge?.id {
-                        store.hostKeyPrompter.resolve(.reject, for: id)
+                    if !isPresented, let dismissedID = presentedHostKeyChallengeID {
+                        presentedHostKeyChallengeID = nil
+                        Task { @MainActor in
+                            if store.hostKeyPrompter.pendingChallenge?.id == dismissedID {
+                                store.hostKeyPrompter.resolve(.reject, for: dismissedID)
+                            }
+                        }
                     }
                 }
             ),
@@ -147,6 +153,11 @@ struct AppShellView: View {
             }
         } message: { challenge in
             Text(HostKeyPromptCoordinator.challengeMessage(for: challenge))
+        }
+        .onChange(of: store.hostKeyPrompter.pendingChallenge?.id, initial: true) { _, newID in
+            if let newID {
+                presentedHostKeyChallengeID = newID
+            }
         }
         .alert(
             "Pocketshell Error",

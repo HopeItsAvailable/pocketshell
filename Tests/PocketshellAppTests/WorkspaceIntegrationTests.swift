@@ -363,6 +363,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
         XCTAssertTrue(bothQueued)
 
         store.hostKeyPrompter.resolve(.trustAndSave, for: challenge1.id)
+        XCTAssertNil(store.hostKeyPrompter.pendingChallenge)
         let decision1 = await task1.value
         XCTAssertEqual(decision1, .trustAndSave)
 
@@ -425,5 +426,159 @@ final class WorkspaceIntegrationTests: XCTestCase {
             try harness.hostStore.loadOpenSSHPublicKey(keyID: originalKeyID),
             originalPair.openSSHPublicKey
         )
+    }
+
+    @MainActor
+    func testInactiveTabAndHostsViewRejectLiveTerminalInputAndURLTaps() async throws {
+        let harness = makeTestHarness()
+        defer { UserDefaults(suiteName: harness.defaultsSuite)?.removePersistentDomain(forName: harness.defaultsSuite) }
+
+        let store = harness.store
+        store.loadInitialHosts()
+
+        let sessionA = try XCTUnwrap(store.openSession(for: store.hosts[0]))
+        let connectedA = await waitUntil { sessionA.controller.state.isConnected }
+        XCTAssertTrue(connectedA)
+
+        let sessionB = try XCTUnwrap(store.openSession(for: store.hosts[2]))
+        let connectedB = await waitUntil { sessionB.controller.state.isConnected }
+        XCTAssertTrue(connectedB)
+
+        let transportA = try XCTUnwrap(harness.transportsBySession()[sessionA.id])
+        let transportB = try XCTUnwrap(harness.transportsBySession()[sessionB.id])
+        transportA.clearSentPayloads()
+        transportB.clearSentPayloads()
+
+        store.keyEncoder.toggleCtrl()
+        store.sendTerminalInput(Data("secret".utf8), for: sessionA.id)
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(transportA.sentBytesConcatenated, "")
+        XCTAssertEqual(transportB.sentBytesConcatenated, "")
+        XCTAssertTrue(store.keyEncoder.isCtrlArmed)
+
+        store.sendTerminalInput(Data("c".utf8), for: sessionB.id)
+        let gotCtrlCOnB = await waitUntil { transportB.sentBytesConcatenated == "\u{03}" }
+        XCTAssertTrue(gotCtrlCOnB)
+        XCTAssertEqual(transportA.sentBytesConcatenated, "")
+
+        let url = try XCTUnwrap(URL(string: "https://example.com/inactive"))
+        store.handleURLTap(
+            DetectedURLMatch(url: url, displayString: url.absoluteString, source: .wrappedText),
+            for: sessionA.id
+        )
+        XCTAssertNil(store.pendingURL)
+
+        transportB.clearSentPayloads()
+        store.returnToHosts()
+        XCTAssertFalse(store.isShowingWorkspace)
+        store.sendTerminalInput(Data("hidden".utf8), for: sessionB.id)
+        store.handleURLTap(
+            DetectedURLMatch(url: url, displayString: url.absoluteString, source: .wrappedText),
+            for: sessionB.id
+        )
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(transportB.sentBytesConcatenated, "")
+        XCTAssertNil(store.pendingURL)
+    }
+
+    @MainActor
+    func testAutoReconnectTracksSettingsChangesAndEditedHostProfiles() async throws {
+        let harness = makeTestHarness()
+        defer { UserDefaults(suiteName: harness.defaultsSuite)?.removePersistentDomain(forName: harness.defaultsSuite) }
+
+        let store = harness.store
+        store.loadInitialHosts()
+
+        var settings = store.settings
+        settings.autoReconnect = false
+        store.applyUpdatedSettings(settings)
+
+        let draft = HostDraft(
+            name: "lab-box",
+            hostname: "lab-old.local",
+            port: 22,
+            username: "cisco",
+            authKind: .password,
+            password: "secret"
+        )
+        XCTAssertTrue(store.saveHostDraft(draft))
+        let savedHost = try XCTUnwrap(store.hosts.first(where: { $0.name == "lab-box" }))
+        XCTAssertTrue(savedHost.autoReconnect)
+
+        let session = try XCTUnwrap(store.openSession(for: savedHost))
+        let connected = await waitUntil { session.controller.state.isConnected }
+        XCTAssertTrue(connected)
+
+        let transport = try XCTUnwrap(harness.transportsBySession()[session.id])
+        XCTAssertEqual(transport.connectCount, 1)
+        XCTAssertEqual(transport.lastConnectedProfile?.hostname, "lab-old.local")
+
+        transport.simulateDrop()
+        let dropped = await waitUntil { !session.controller.state.isConnected }
+        XCTAssertTrue(dropped)
+
+        store.handleSceneDidBecomeActive()
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(transport.connectCount, 1)
+
+        settings.autoReconnect = true
+        store.applyUpdatedSettings(settings)
+
+        store.handleSceneDidBecomeActive()
+        let reconnectedAfterToggle = await waitUntil {
+            session.controller.state.isConnected && transport.connectCount == 2
+        }
+        XCTAssertTrue(reconnectedAfterToggle)
+
+        let card = try XCTUnwrap(store.hostCardModels.first(where: { $0.id == savedHost.id }))
+        store.presentEditHost(card)
+        var editedDraft = card.toDraft()
+        editedDraft.hostname = "lab-new.local"
+        editedDraft.portText = "2222"
+        XCTAssertTrue(store.saveHostDraft(editedDraft))
+        XCTAssertEqual(session.host.hostname, "lab-new.local")
+        XCTAssertEqual(session.host.port, 2222)
+
+        store.handleSceneDidBecomeActive()
+        try? await Task.sleep(for: .milliseconds(40))
+        XCTAssertEqual(transport.connectCount, 2)
+
+        transport.simulateDrop()
+        let droppedAfterEdit = await waitUntil { !session.controller.state.isConnected }
+        XCTAssertTrue(droppedAfterEdit)
+
+        store.handleSceneDidBecomeActive()
+        let reconnectedWithUpdatedHost = await waitUntil {
+            session.controller.state.isConnected
+                && transport.connectCount == 3
+                && transport.lastConnectedProfile?.hostname == "lab-new.local"
+                && transport.lastConnectedProfile?.port == 2222
+        }
+        XCTAssertTrue(reconnectedWithUpdatedHost)
+    }
+
+    @MainActor
+    func testPinchFontSizeBeyondSettingsBoundsReconcilesPreferences() throws {
+        let harness = makeTestHarness()
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: harness.defaultsSuite))
+        defer { defaults.removePersistentDomain(forName: harness.defaultsSuite) }
+
+        let store = harness.store
+        var settings = store.settings
+        settings.fontSize = 24.0
+        store.applyUpdatedSettings(settings)
+
+        TerminalFontPreferences.saveFontSize(28.0, to: defaults)
+        store.handlePinchFontSizeChange(28.0)
+        XCTAssertEqual(store.settings.fontSize, 24.0)
+        XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 24.0)
+
+        settings.fontSize = 10.0
+        store.applyUpdatedSettings(settings)
+
+        TerminalFontPreferences.saveFontSize(9.0, to: defaults)
+        store.handlePinchFontSizeChange(9.0)
+        XCTAssertEqual(store.settings.fontSize, 10.0)
+        XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 10.0)
     }
 }

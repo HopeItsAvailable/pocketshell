@@ -131,8 +131,4 @@ enum ThemeAdapter {
             return TerminalThemePalette.preset(id: themeID)
         }
     }
-
-    static func uiPreset(for themeID: String) -> TerminalThemePreset {
-        TerminalThemePreset.preset(forID: themeID)
-    }
 }

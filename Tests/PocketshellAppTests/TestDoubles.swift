@@ -35,6 +35,7 @@ final class MockAppTerminalTransport: TerminalTransportProtocol {
         var uploadRemotePathPrefix: String?
         var uploadFailure: (any Error)?
         var hostKeyChallengeOnConnect: HostKeyChallenge?
+        var lastConnectedProfile: HostProfile?
     }
 
     let stateStream: AsyncStream<SessionState>
@@ -73,6 +74,10 @@ final class MockAppTerminalTransport: TerminalTransportProtocol {
 
     var disconnectCount: Int {
         storage.withLock { $0.disconnectCount }
+    }
+
+    var lastConnectedProfile: HostProfile? {
+        storage.withLock { $0.lastConnectedProfile }
     }
 
     var sentStrings: [String] {
@@ -148,6 +153,7 @@ final class MockAppTerminalTransport: TerminalTransportProtocol {
 
         storage.withLock {
             $0.connectCount += 1
+            $0.lastConnectedProfile = profile
             $0.alive = true
             $0.state = .connected
         }

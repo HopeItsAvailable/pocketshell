@@ -30,6 +30,9 @@ final class AppPreferencesStore: @unchecked Sendable {
         if storedTerminalFontSize > 0 {
             let clamped = min(max(storedTerminalFontSize, 10.0), 24.0)
             settings.fontSize = clamped
+            if abs(storedTerminalFontSize - clamped) >= 0.01 {
+                TerminalFontPreferences.saveFontSize(clamped, to: userDefaults)
+            }
         } else {
             TerminalFontPreferences.saveFontSize(settings.fontSize, to: userDefaults)
         }

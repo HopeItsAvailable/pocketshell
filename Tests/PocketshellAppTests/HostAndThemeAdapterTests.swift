@@ -49,7 +49,6 @@ final class HostAndThemeAdapterTests: XCTestCase {
             from: draft,
             existing: profile,
             stagedGeneratedKeyID: nil,
-            defaultAutoReconnect: true,
             hostStore: hostStore
         )
 
@@ -83,7 +82,6 @@ final class HostAndThemeAdapterTests: XCTestCase {
             from: draft,
             existing: nil,
             stagedGeneratedKeyID: nil,
-            defaultAutoReconnect: true,
             hostStore: hostStore
         )
         XCTAssertNil(superseded)
@@ -102,7 +100,6 @@ final class HostAndThemeAdapterTests: XCTestCase {
             from: editDraft,
             existing: created,
             stagedGeneratedKeyID: nil,
-            defaultAutoReconnect: true,
             hostStore: hostStore
         )
         XCTAssertNil(editSuperseded)
@@ -193,5 +190,41 @@ final class HostAndThemeAdapterTests: XCTestCase {
         let reloadedSnippets = prefs.loadSnippets()
         XCTAssertEqual(reloadedSnippets.count, QuickSnippetModel.defaults.count + 1)
         XCTAssertEqual(reloadedSnippets.last?.command, "journalctl -u ssh -n 50")
+
+        TerminalFontPreferences.saveFontSize(28.0, to: defaults)
+        let clampedUpper = prefs.loadSettings()
+        XCTAssertEqual(clampedUpper.fontSize, 24.0)
+        XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 24.0)
+
+        TerminalFontPreferences.saveFontSize(9.0, to: defaults)
+        let clampedLower = prefs.loadSettings()
+        XCTAssertEqual(clampedLower.fontSize, 10.0)
+        XCTAssertEqual(TerminalFontPreferences.loadFontSize(from: defaults), 10.0)
+    }
+
+    func testResolveUploadPathForFormattingOnlyUsesTildeCandidateWhenRuleMatches() {
+        let nonMatchingRule = PathRewriteConfig(
+            sftpPrefix: "~/other/",
+            ptyPrefix: "/mnt/c/other/"
+        )
+        let preserved = TerminalTabSession.resolveUploadPathForFormatting(
+            remoteSFTPPath: "C:/Users/HaMik/.term-uploads/img.jpg",
+            requestedDirectory: "~/.term-uploads",
+            filename: "img.jpg",
+            pathRewrite: nonMatchingRule
+        )
+        XCTAssertEqual(preserved, "C:/Users/HaMik/.term-uploads/img.jpg")
+
+        let matchingRule = PathRewriteConfig(
+            sftpPrefix: "~/.term-uploads/",
+            ptyPrefix: "/mnt/c/Users/HaMik/.term-uploads/"
+        )
+        let rewrittenCandidate = TerminalTabSession.resolveUploadPathForFormatting(
+            remoteSFTPPath: "C:/Users/HaMik/.term-uploads/img.jpg",
+            requestedDirectory: "~/.term-uploads",
+            filename: "img.jpg",
+            pathRewrite: matchingRule
+        )
+        XCTAssertEqual(rewrittenCandidate, "~/.term-uploads/img.jpg")
     }
 }
