@@ -3,6 +3,27 @@ import Foundation
 import XCTest
 @testable import PocketshellVoiceMedia
 
+private final class MutableTestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nowDate: Date
+
+    init(start: Date) {
+        self.nowDate = start
+    }
+
+    var current: Date {
+        lock.lock()
+        defer { lock.unlock() }
+        return nowDate
+    }
+
+    func advance(by seconds: TimeInterval) {
+        lock.lock()
+        nowDate = nowDate.addingTimeInterval(seconds)
+        lock.unlock()
+    }
+}
+
 private actor TestAsyncGate {
     private var isOpen = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -745,6 +766,331 @@ final class VoiceSessionStateMachineTests: XCTestCase {
         await waitUntil { committed.count == 1 }
         XCTAssertEqual(committed, [VoiceCommitEvent(text: "git rebase main", sendEnter: true)])
         XCTAssertEqual(machine.state, .idle)
+    }
+
+    // MARK: - Post-Pause Overwrite Regression Tests
+
+    func testLongMultiLineSegmentIsNeverOverwrittenWhenPostPauseResetStartsWithCommonOrRepeatedWords() async {
+        let backend = MockSpeechBackend()
+        let machine = VoiceSessionStateMachine(backend: backend, haptics: NoOpVoiceHaptics())
+
+        await machine.startListening()
+
+        // Segment 1 (the first line) gets committed after Pause #1.
+        let segment1 = "Hey can you check the repository status first"
+        await backend.emit(.partialTranscript(segment1))
+        await waitUntil { machine.transcript == segment1 }
+
+        // Pause #1 -> Segment 2 grows across multiple sentences / lines (26 words containing common words).
+        let segment2 = "We need to update the API handler so that it handles timeouts properly and also retries on 503 errors before returning a failure to the client"
+        await backend.emit(.partialTranscript("We need to update the API handler"))
+        await waitUntil { machine.transcript == "\(segment1) We need to update the API handler" }
+        await backend.emit(.partialTranscript(segment2))
+        await waitUntil { machine.transcript == "\(segment1) \(segment2)" }
+
+        // Pause #2 -> Apple Speech resets without isFinal and emits a 1-word common word ("And")
+        // that ALREADY appears inside segment 2. Previously `overlapCount / nextWords.count == 1.0 >= 0.4`
+        // returned false from `isSegmentReset`, overwriting ALL of segment 2 while keeping segment 1!
+        await backend.emit(.partialTranscript("And"))
+        await waitUntil { machine.transcript == "\(segment1) \(segment2) And" }
+
+        await backend.emit(.partialTranscript("And then"))
+        await waitUntil { machine.transcript == "\(segment1) \(segment2) And then" }
+
+        let segment3 = "And then run the full integration test suite before deploying"
+        await backend.emit(.partialTranscript(segment3))
+        await waitUntil { machine.transcript == "\(segment1) \(segment2) \(segment3)" }
+
+        // Pause #3 -> Apple Speech resets without isFinal and starts with the EXACT same leading words
+        // as segment 3 ("And then" / "We need"). Must STILL preserve segment 3!
+        await backend.emit(.partialTranscript("And"))
+        await waitUntil { machine.transcript == "\(segment1) \(segment2) \(segment3) And" }
+
+        let segment4 = "And make sure the staging logs look clean"
+        await backend.emit(.partialTranscript(segment4))
+        await waitUntil { machine.transcript == "\(segment1) \(segment2) \(segment3) \(segment4)" }
+
+        let event = machine.commitInsertOnly()
+        XCTAssertEqual(
+            event,
+            VoiceCommitEvent(
+                text: "\(segment1) \(segment2) \(segment3) \(segment4)",
+                sendEnter: false
+            )
+        )
+    }
+
+    func testLongDictationWithRepeatedFirstWordResetPreservesPriorMultiLineSegment() async {
+        let machine = VoiceSessionStateMachine(haptics: NoOpVoiceHaptics())
+        await machine.startListening()
+
+        let seg1 = "First check the deployment pipeline"
+        let seg2 = "We should inspect the Kubernetes pods because the worker restarted three times after the database migration completed"
+        let seg3 = "We also need to verify the health endpoint"
+
+        machine.updatePartial(seg1)
+        machine.updatePartial("We should inspect the Kubernetes pods")
+        machine.updatePartial(seg2)
+        XCTAssertEqual(machine.transcript, "\(seg1) \(seg2)")
+
+        // Recognizer resets directly to "We" (same first word as seg2!) then "We also..."
+        machine.updatePartial("We")
+        XCTAssertEqual(machine.transcript, "\(seg1) \(seg2) We")
+        machine.updatePartial("We also")
+        XCTAssertEqual(machine.transcript, "\(seg1) \(seg2) We also")
+        machine.updatePartial(seg3)
+        XCTAssertEqual(machine.transcript, "\(seg1) \(seg2) \(seg3)")
+    }
+
+    func testFourPausesInContinuousDictationAccumulateWithZeroDataLoss() async {
+        let clock = MutableTestClock(start: Date(timeIntervalSince1970: 1_000))
+        let machine = VoiceSessionStateMachine(
+            haptics: NoOpVoiceHaptics(),
+            pauseResetThresholdSeconds: 1.5,
+            now: { clock.current }
+        )
+        await machine.startListening()
+
+        // Utterance 1 (incremental word-by-word)
+        let u1 = "First check the server memory usage on node one"
+        machine.updatePartial("First check")
+        clock.advance(by: 0.2)
+        machine.updatePartial("First check the server memory")
+        clock.advance(by: 0.2)
+        machine.updatePartial(u1)
+
+        // Pause 1 (2.5s) -> resets with common word "And"
+        clock.advance(by: 2.5)
+        let u2 = "And inspect the nginx error log from the last thirty minutes"
+        machine.updatePartial("And")
+        clock.advance(by: 0.2)
+        machine.updatePartial("And inspect the nginx error log")
+        clock.advance(by: 0.2)
+        machine.updatePartial(u2)
+
+        // Pause 2 (3.0s) -> resets with same leading phrase "The"
+        clock.advance(by: 3.0)
+        let u3 = "The worker queue backed up right after the cron job fired"
+        machine.updatePartial("The")
+        clock.advance(by: 0.2)
+        machine.updatePartial("The worker queue")
+        clock.advance(by: 0.2)
+        machine.updatePartial(u3)
+
+        // Pause 3 (2.0s) -> empty reset partial then fresh utterance
+        clock.advance(by: 2.0)
+        machine.updatePartial("")
+        let u4 = "So restart the background worker and watch stdout"
+        clock.advance(by: 0.3)
+        machine.updatePartial("So")
+        clock.advance(by: 0.2)
+        machine.updatePartial(u4)
+
+        // Pause 4 (2.0s) -> resets with repeated words "So restart"
+        clock.advance(by: 2.0)
+        let u5 = "So restart only if cpu stays below fifty percent"
+        machine.updatePartial("So")
+        clock.advance(by: 0.2)
+        machine.updatePartial("So restart")
+        clock.advance(by: 0.2)
+        machine.updatePartial(u5)
+
+        let expected = [u1, u2, u3, u4, u5].joined(separator: " ")
+        XCTAssertEqual(machine.transcript, expected)
+
+        let committed = machine.commitInsertAndEnter()
+        XCTAssertEqual(committed, VoiceCommitEvent(text: expected, sendEnter: true))
+    }
+
+    func testPrefixPreservingTailWipePreservesDroppedLinesWithoutDuplicatingFirstLine() async {
+        let machine = VoiceSessionStateMachine(haptics: NoOpVoiceHaptics())
+        await machine.startListening()
+
+        let prefix = "First line check the server status and memory usage."
+        let droppedLines = "Second line look at the error logs from last night. Third line restart the worker if needed."
+        let fullBeforePause = "\(prefix) \(droppedLines)"
+
+        machine.updatePartial(prefix)
+        machine.updatePartial(fullBeforePause)
+        XCTAssertEqual(machine.transcript, fullBeforePause)
+
+        // Transient pure prefix truncation must not erase the tail.
+        machine.updatePartial(prefix)
+        XCTAssertEqual(machine.transcript, fullBeforePause)
+
+        // Recognizer keeps the leading line and replaces the last two lines with new speech:
+        // droppedLines must be preserved AND prefix must NOT be duplicated.
+        machine.updatePartial("\(prefix) Now check the database")
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Now check the database")
+
+        // Subsequent incremental partials carrying the same leading prefix continue updating smoothly.
+        machine.updatePartial("\(prefix) Now check the database connection pool")
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Now check the database connection pool")
+    }
+
+    func testNormalIncrementalUpdatesAndSelfCorrectionsNeverDuplicateText() async {
+        let clock = MutableTestClock(start: Date(timeIntervalSince1970: 2_000))
+        let machine = VoiceSessionStateMachine(
+            haptics: NoOpVoiceHaptics(),
+            pauseResetThresholdSeconds: 1.5,
+            now: { clock.current }
+        )
+
+        // 1. Word-by-word incremental growth + mid-word completion + trailing homophone revision
+        await machine.startListening()
+        machine.updatePartial("check")
+        clock.advance(by: 0.15)
+        machine.updatePartial("check git stat")
+        clock.advance(by: 0.15)
+        machine.updatePartial("check git status")
+        clock.advance(by: 0.15)
+        machine.updatePartial("check git status and their")
+        clock.advance(by: 0.15)
+        machine.updatePartial("check git status and there")
+        clock.advance(by: 0.15)
+        machine.updatePartial("check git status and there logs")
+        XCTAssertEqual(machine.transcript, "check git status and there logs")
+        machine.cancel()
+
+        // 2. Trailing 2-word phonetic merge ("pie test" -> "pytest", "her der" -> "herdr")
+        await machine.startListening()
+        machine.updatePartial("run pie test")
+        clock.advance(by: 0.2)
+        machine.updatePartial("run pytest")
+        XCTAssertEqual(machine.transcript, "run pytest")
+        machine.cancel()
+
+        await machine.startListening()
+        machine.updatePartial("her der")
+        clock.advance(by: 0.2)
+        machine.updatePartial("herdr")
+        XCTAssertEqual(machine.transcript, "herdr")
+        machine.cancel()
+
+        // 3. Numeric / currency formatting normalization
+        await machine.startListening()
+        machine.updatePartial("set port to eighty eighty")
+        clock.advance(by: 0.2)
+        machine.updatePartial("set port to 8080")
+        XCTAssertEqual(machine.transcript, "set port to 8080")
+        machine.cancel()
+
+        await machine.startListening()
+        machine.updatePartial("twenty five hundred dollars")
+        clock.advance(by: 0.2)
+        machine.updatePartial("$2500")
+        XCTAssertEqual(machine.transcript, "$2500")
+        machine.cancel()
+
+        // 4. Mid-sentence revision combined with trailing growth
+        await machine.startListening()
+        machine.updatePartial("We need to check their server logs and deploy to staging")
+        clock.advance(by: 0.2)
+        machine.updatePartial("We need to check there server logs and deploy to staging tomorrow")
+        XCTAssertEqual(
+            machine.transcript,
+            "We need to check there server logs and deploy to staging tomorrow"
+        )
+
+        // 5. Post-pause full continuation (Apple keeps full context after 3s pause and appends)
+        clock.advance(by: 3.0)
+        machine.updatePartial("We need to check there server logs and deploy to staging tomorrow morning")
+        XCTAssertEqual(
+            machine.transcript,
+            "We need to check there server logs and deploy to staging tomorrow morning"
+        )
+    }
+
+    func testPauseDurationBoundaryDuplicateSilencePartialsAndTransientEmptyReset() async {
+        let clock = MutableTestClock(start: Date(timeIntervalSince1970: 3_000))
+        let machine = VoiceSessionStateMachine(
+            haptics: NoOpVoiceHaptics(),
+            pauseResetThresholdSeconds: 1.5,
+            now: { clock.current }
+        )
+
+        // 1. Single-word live revision (< 1.5s) replaces in-place; after >= 1.5s pause it preserves.
+        await machine.startListening()
+        machine.updatePartial("Wait")
+        clock.advance(by: 0.4)
+        machine.updatePartial("Weight")
+        XCTAssertEqual(machine.transcript, "Weight")
+
+        clock.advance(by: 2.0)
+        machine.updatePartial("Check")
+        XCTAssertEqual(machine.transcript, "Weight Check")
+        machine.cancel()
+
+        // 2. Duplicate unchanged partials during silence do NOT reset the pause timer.
+        await machine.startListening()
+        machine.updatePartial("Hello world")
+        clock.advance(by: 1.0)
+        machine.updatePartial("Hello world") // identical callback mid-silence
+        clock.advance(by: 1.0) // total silence since last real change = 2.0s >= 1.5s
+        machine.updatePartial("Hello")
+        XCTAssertEqual(machine.transcript, "Hello world Hello")
+        machine.cancel()
+
+        // 3. Transient empty partial followed by continuation of same hypothesis does NOT duplicate.
+        await machine.startListening()
+        machine.updatePartial("check the pull request")
+        clock.advance(by: 0.2)
+        machine.updatePartial("")
+        XCTAssertEqual(machine.transcript, "check the pull request")
+        clock.advance(by: 0.2)
+        machine.updatePartial("check the pull request and run tests")
+        XCTAssertEqual(machine.transcript, "check the pull request and run tests")
+    }
+
+    func testLiveBackendMidSessionFailureAndShortenedFinalPreserveAccumulatedTranscript() async {
+        let backend = MockSpeechBackend()
+        let machine = VoiceSessionStateMachine(backend: backend, haptics: NoOpVoiceHaptics())
+
+        // 1. Live streaming backend mid-session silence error preserves text in .paused instead of wiping.
+        await machine.startListening()
+        await backend.emit(.partialTranscript("check the worker queue and restart failed pods"))
+        await waitUntil { machine.transcript == "check the worker queue and restart failed pods" }
+
+        await backend.emit(.failed(.recognitionFailed("No speech detected")))
+        await waitUntil { machine.state == .paused }
+        XCTAssertEqual(machine.transcript, "check the worker queue and restart failed pods")
+
+        // User can resume seamlessly after the preserved pause.
+        await machine.resumeListening()
+        XCTAssertEqual(machine.state, .listening)
+        await backend.emit(.partialTranscript("then check grafana"))
+        await waitUntil {
+            machine.transcript == "check the worker queue and restart failed pods then check grafana"
+        }
+        machine.cancel()
+
+        // 2. Prefix-only isFinal (e.g. SpeechTranscriber finalizing sentence 1 while sentence 2 is volatile)
+        // preserves the unfinalized tail without loss or duplication.
+        await machine.startListening()
+        machine.updatePartial("First sentence done. Second sentence still going")
+        machine.updateFinal("First sentence done.")
+        XCTAssertEqual(machine.transcript, "First sentence done. Second sentence still going")
+        machine.updatePartial("Second sentence still going strong")
+        XCTAssertEqual(machine.transcript, "First sentence done. Second sentence still going strong")
+    }
+
+    func testIsSegmentResetStaticHeuristicAccuracy() {
+        let longPrior = "We need to update the API handler so that it handles timeouts properly and also retries on 503 errors before returning a failure to the client"
+
+        // Resets using common words or repeated leading words MUST return true.
+        XCTAssertTrue(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "And"))
+        XCTAssertTrue(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "And then"))
+        XCTAssertTrue(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "We"))
+        XCTAssertTrue(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "We need"))
+        XCTAssertTrue(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "So we need to"))
+        XCTAssertTrue(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "The client"))
+
+        // Normal live growth and minor self-corrections MUST return false.
+        XCTAssertFalse(VoiceSessionStateMachine.isSegmentReset(previous: longPrior, incoming: "\(longPrior) immediately"))
+        XCTAssertFalse(VoiceSessionStateMachine.isSegmentReset(previous: "git stat", incoming: "git status"))
+        XCTAssertFalse(VoiceSessionStateMachine.isSegmentReset(previous: "I want to go to their", incoming: "I want to go to there"))
+        XCTAssertFalse(VoiceSessionStateMachine.isSegmentReset(previous: "set port to eighty eighty", incoming: "set port to 8080"))
+        XCTAssertFalse(VoiceSessionStateMachine.isSegmentReset(previous: "twenty five hundred dollars", incoming: "$2500"))
     }
 
     private func waitUntil(

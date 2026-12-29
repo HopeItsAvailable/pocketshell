@@ -135,6 +135,7 @@ private final class SystemSpeechRecognitionRequest: SpeechRecognitionRequestProt
 
     init(recognizer: SFSpeechRecognizer) {
         self.recognizer = recognizer
+        self.rawRequest.taskHint = .dictation
     }
 
     var shouldReportPartialResults: Bool {
