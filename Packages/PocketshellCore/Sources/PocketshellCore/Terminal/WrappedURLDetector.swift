@@ -297,23 +297,21 @@ public enum WrappedURLDetector {
             return maxEnd
         }
 
-        func hasOtherOpenURLRowAtWrapColumn(matching previous: RowLayout, excluding rowIndex: Int) -> Bool {
-            guard previous.contentVisualWidth >= minimumTUIWrapWidth else {
+        func hasMatchedPrecedingURLWrapColumn(for previous: RowLayout, at rowIndex: Int) -> Bool {
+            guard rowIndex > 0,
+                  previous.contentVisualWidth >= minimumTUIWrapWidth,
+                  isURLContinuationRow(previous),
+                  let preceding = layouts[rowIndex - 1],
+                  preceding.hasContent,
+                  preceding.leftBorder == previous.leftBorder,
+                  preceding.leftBorderCol == previous.leftBorderCol,
+                  preceding.contentVisualWidth >= minimumTUIWrapWidth,
+                  abs(preceding.contentEndVisualCol - previous.contentEndVisualCol) <= 1,
+                  endsWithOpenURLOrContinuation(preceding) else {
                 return false
             }
-            for (idx, layout) in layouts.enumerated() where idx != rowIndex {
-                guard let layout,
-                      layout.hasContent,
-                      layout.leftBorder == previous.leftBorder,
-                      layout.leftBorderCol == previous.leftBorderCol,
-                      layout.contentVisualWidth >= minimumTUIWrapWidth,
-                      abs(layout.contentEndVisualCol - previous.contentEndVisualCol) <= 1,
-                      endsWithOpenURLOrContinuation(layout) else {
-                    continue
-                }
-                return true
-            }
-            return false
+            let precedingLastChar = preceding.chars[preceding.contentEndCharIndex - 1]
+            return !isHardDelimiter(precedingLastChar) && !sentenceStopChars.contains(precedingLastChar)
         }
 
         // 1. Expand across standard terminal soft-wrapped lines (`isWrappedFromPrevious == true`).
@@ -339,7 +337,7 @@ public enum WrappedURLDetector {
                 next: currentLayout,
                 windowWidth: windowWidth,
                 otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: prev),
-                hasMatchedURLProseWrapColumn: hasOtherOpenURLRowAtWrapColumn(matching: prevLayout, excluding: prev)
+                hasMatchedURLProseWrapColumn: hasMatchedPrecedingURLWrapColumn(for: prevLayout, at: prev)
             ) {
                 tuiJoinedBefore.insert(startRow)
                 startRow = prev
@@ -364,7 +362,7 @@ public enum WrappedURLDetector {
                         next: nextLayout,
                         windowWidth: windowWidth,
                         otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: endRow),
-                        hasMatchedURLProseWrapColumn: hasOtherOpenURLRowAtWrapColumn(matching: currentLayout, excluding: endRow)
+                        hasMatchedURLProseWrapColumn: hasMatchedPrecedingURLWrapColumn(for: currentLayout, at: endRow)
                       ) {
                 tuiJoinedBefore.insert(next)
                 endRow = next
@@ -935,6 +933,28 @@ public enum WrappedURLDetector {
         }
 
         return false
+    }
+
+    private static func isURLContinuationRow(_ layout: RowLayout) -> Bool {
+        guard layout.hasContent, !isLikelyNewListOrStructuralLine(layout) else {
+            return false
+        }
+
+        var schemeCheckStart = layout.contentStartCharIndex
+        while schemeCheckStart < layout.contentEndCharIndex {
+            let ch = layout.chars[schemeCheckStart]
+            if ch == "(" || ch == "[" || ch == "{" {
+                schemeCheckStart += 1
+            } else {
+                break
+            }
+        }
+        guard matchWebSchemePrefix(in: layout.chars, at: schemeCheckStart) == nil else {
+            return false
+        }
+
+        return layout.chars[layout.contentStartCharIndex..<layout.contentEndCharIndex]
+            .allSatisfy(isValidURLContinuationStart)
     }
 
     /// Strict URL structural punctuation (`/` `?` `=` `&` `#` `%`) used to distinguish a hanging

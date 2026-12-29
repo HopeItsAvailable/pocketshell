@@ -1007,4 +1007,54 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(barMatch?.isMultiLine, false)
         XCTAssertNil(WrappedURLDetector.detectURL(in: inlineProgressBarRows, tappedRow: 1, tappedColumn: 4))
     }
+
+    func testStackedEqualLengthStandaloneURLsDoNotSpliceFollowingProse() {
+        let wideStackedRows = [
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/1111111111                                        ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/2222222222                                        ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  Please review both commits                                                           ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let wideSecondMatch = WrappedURLDetector.detectURL(in: wideStackedRows, tappedRow: 1, tappedColumn: 12)
+        XCTAssertEqual(wideSecondMatch?.url.absoluteString, "https://github.com/org/repo/commit/2222222222")
+        XCTAssertEqual(wideSecondMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: wideStackedRows, tappedRow: 2, tappedColumn: 4))
+
+        let narrowerWithWiderNeighborRows = [
+            TerminalRowSnapshot(
+                text: "  AAAAC3NzaC1lZDI1NTE5AAAAIGb5Ype+P5bfqArKCI9uWGeYX  ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/1111111111      ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/2222222222      ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  Please review both commits                         ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let narrowSecondMatch = WrappedURLDetector.detectURL(
+            in: narrowerWithWiderNeighborRows,
+            tappedRow: 2,
+            tappedColumn: 12
+        )
+        XCTAssertEqual(narrowSecondMatch?.url.absoluteString, "https://github.com/org/repo/commit/2222222222")
+        XCTAssertEqual(narrowSecondMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: narrowerWithWiderNeighborRows, tappedRow: 3, tappedColumn: 4))
+    }
 }
