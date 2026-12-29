@@ -279,7 +279,7 @@ public struct VoiceCapsuleView: View {
             .accessibilityIdentifier(AccessibilityID.transcriptPill)
 
             if stateMachine.autoEnterEnabled {
-                autoEnterTag
+                autoEnterTag()
             }
 
             expandToggleButton
@@ -344,8 +344,8 @@ public struct VoiceCapsuleView: View {
 
                 statusLabel
 
-                if autoEnterHintText != nil {
-                    autoEnterTag
+                if let hintText = autoEnterHintText {
+                    autoEnterTag(hintText)
                 }
             }
             .layoutPriority(1)
@@ -359,9 +359,10 @@ public struct VoiceCapsuleView: View {
         .padding(.vertical, 6)
     }
 
-    private var autoEnterTag: some View {
-        Text("AUTO ↵")
+    private func autoEnterTag(_ text: String = "AUTO ↵") -> some View {
+        Text(text)
             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            .lineLimit(1)
             .foregroundStyle(VoiceMediaTheme.mintAccent)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)

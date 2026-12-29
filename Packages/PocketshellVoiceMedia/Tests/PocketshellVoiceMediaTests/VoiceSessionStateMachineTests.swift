@@ -928,6 +928,36 @@ final class VoiceSessionStateMachineTests: XCTestCase {
         XCTAssertEqual(machine.transcript, "\(fullBeforePause) Now check the database connection pool")
     }
 
+    func testAnchorOnlyFinalAfterPrefixPreservingResetNeitherOverwritesNorDuplicates() async {
+        let machine = VoiceSessionStateMachine(haptics: NoOpVoiceHaptics())
+        await machine.startListening()
+
+        let prefix = "First line check the server status and memory usage."
+        let droppedLines = "Second line look at the error logs from last night. Third line restart the worker if needed."
+        let fullBeforePause = "\(prefix) \(droppedLines)"
+
+        machine.updatePartial(prefix)
+        machine.updatePartial(fullBeforePause)
+        machine.updatePartial("\(prefix) Now check the database")
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Now check the database")
+
+        machine.updateFinal(prefix)
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Now check the database")
+
+        machine.updatePartial("Verify metrics")
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Now check the database Verify metrics")
+        machine.cancel()
+
+        await machine.startListening()
+        machine.updatePartial(prefix)
+        machine.updatePartial(fullBeforePause)
+        machine.updatePartial("\(prefix) Restart nginx")
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Restart nginx")
+
+        machine.updateFinal(prefix)
+        XCTAssertEqual(machine.transcript, "\(fullBeforePause) Restart nginx")
+    }
+
     func testNormalIncrementalUpdatesAndSelfCorrectionsNeverDuplicateText() async {
         let clock = MutableTestClock(start: Date(timeIntervalSince1970: 2_000))
         let machine = VoiceSessionStateMachine(

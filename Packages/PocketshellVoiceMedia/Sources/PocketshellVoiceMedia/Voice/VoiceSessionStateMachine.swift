@@ -828,9 +828,14 @@ public final class VoiceSessionStateMachine {
                     strippedPrefixAnchorWords.count,
                     from: newTrimmed
                 )
-                if !stripped.isEmpty {
-                    effectiveFinal = stripped
+                if stripped.isEmpty {
+                    strippedPrefixAnchorWords = []
+                    commitCurrentSegmentIfNonEmpty()
+                    rebuildTranscript()
+                    rescheduleAutoSendTimerIfNeeded()
+                    return
                 }
+                effectiveFinal = stripped
             }
             strippedPrefixAnchorWords = []
         }
