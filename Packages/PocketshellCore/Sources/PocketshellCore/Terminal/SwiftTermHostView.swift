@@ -937,16 +937,23 @@ public struct SwiftTermHostView: UIViewRepresentable {
     }
 
     private func applyTheme(_ palette: TerminalThemePalette, to terminalView: TerminalView) {
+        Self.applyTheme(palette, to: terminalView)
+    }
+
+    @MainActor
+    internal static func applyTheme(_ palette: TerminalThemePalette, to terminalView: TerminalView) {
         let bg = palette.background.uiColor
         let fg = palette.foreground.uiColor
         let cursor = palette.cursor.uiColor
         let selection = palette.selection.uiColor
+        let selectionForeground = palette.selectionForeground.uiColor
 
         terminalView.backgroundColor = bg
         terminalView.nativeBackgroundColor = bg
         terminalView.nativeForegroundColor = fg
         terminalView.caretColor = cursor
         terminalView.selectedTextBackgroundColor = selection
+        terminalView.selectedTextForegroundColor = selectionForeground
         terminalView.selectionHandleColor = cursor
         terminalView.installColors(palette.swiftTermAnsiColors)
     }

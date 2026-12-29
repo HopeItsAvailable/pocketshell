@@ -423,5 +423,67 @@ final class TerminalScrollEngineTests: XCTestCase {
         XCTAssertTrue(view.allowMouseReporting)
         XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
     }
+
+    @MainActor
+    func testApplyThemeSetsHighContrastSelectedTextForegroundAcrossAllCorePresets() throws {
+        let font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let options = TerminalOptions(termName: "xterm-256color", scrollback: 500)
+        let view = PocketshellTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 360, height: 320),
+            font: font,
+            options: options
+        )
+
+        for palette in TerminalThemePalette.allPresets {
+            SwiftTermHostView.applyTheme(palette, to: view)
+
+            var bgR: CGFloat = 0, bgG: CGFloat = 0, bgB: CGFloat = 0, bgA: CGFloat = 0
+            var fgR: CGFloat = 0, fgG: CGFloat = 0, fgB: CGFloat = 0, fgA: CGFloat = 0
+            XCTAssertTrue(view.selectedTextBackgroundColor.getRed(&bgR, green: &bgG, blue: &bgB, alpha: &bgA))
+            XCTAssertTrue(view.selectedTextForegroundColor.getRed(&fgR, green: &fgG, blue: &fgB, alpha: &fgA))
+
+            XCTAssertEqual(bgR, CGFloat(palette.selection.r) / 255.0, accuracy: 0.005, "\(palette.name) sel bg R")
+            XCTAssertEqual(bgG, CGFloat(palette.selection.g) / 255.0, accuracy: 0.005, "\(palette.name) sel bg G")
+            XCTAssertEqual(bgB, CGFloat(palette.selection.b) / 255.0, accuracy: 0.005, "\(palette.name) sel bg B")
+
+            XCTAssertEqual(fgR, CGFloat(palette.selectionForeground.r) / 255.0, accuracy: 0.005, "\(palette.name) sel fg R")
+            XCTAssertEqual(fgG, CGFloat(palette.selectionForeground.g) / 255.0, accuracy: 0.005, "\(palette.name) sel fg G")
+            XCTAssertEqual(fgB, CGFloat(palette.selectionForeground.b) / 255.0, accuracy: 0.005, "\(palette.name) sel fg B")
+
+            // Independent WCAG 2.1 contrast oracle: selected text must meet AA (>= 4.5:1)
+            // against its selection fill (rejects SwiftTerm's default black-on-dark-slate ~1.66:1).
+            let textContrast = Self.wcagContrastRatio(
+                r1: Double(fgR), g1: Double(fgG), b1: Double(fgB),
+                r2: Double(bgR), g2: Double(bgG), b2: Double(bgB)
+            )
+            XCTAssertGreaterThanOrEqual(
+                textContrast,
+                4.5,
+                "\(palette.name) selected text contrast \(textContrast) below WCAG AA 4.5:1"
+            )
+        }
+
+        // Verify Codable backwards compatibility when legacy persisted JSON omits `selectionForeground`.
+        let encoded = try JSONEncoder().encode(TerminalThemePalette.obsidianMint)
+        var rawObject = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: encoded) as? [String: Any]
+        )
+        rawObject.removeValue(forKey: "selectionForeground")
+        let legacyData = try JSONSerialization.data(withJSONObject: rawObject)
+        let decodedLegacy = try JSONDecoder().decode(TerminalThemePalette.self, from: legacyData)
+        XCTAssertEqual(decodedLegacy.selectionForeground, TerminalThemePalette.obsidianMint.foreground)
+    }
+
+    private static func wcagContrastRatio(
+        r1: Double, g1: Double, b1: Double,
+        r2: Double, g2: Double, b2: Double
+    ) -> Double {
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.03928 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        let l1 = 0.2126 * linearize(r1) + 0.7152 * linearize(g1) + 0.0722 * linearize(b1)
+        let l2 = 0.2126 * linearize(r2) + 0.7152 * linearize(g2) + 0.0722 * linearize(b2)
+        return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+    }
     #endif
 }

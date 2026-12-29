@@ -126,11 +126,36 @@ final class HostAndThemeAdapterTests: XCTestCase {
     }
 
     func testThemeAdapterMapsAllUIPresetsToComplete16ColorPalettes() {
+        func wcagContrast(_ a: RGBColor, _ b: RGBColor) -> Double {
+            func linearize(_ byte: UInt8) -> Double {
+                let c = Double(byte) / 255.0
+                return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+            }
+            let l1 = 0.2126 * linearize(a.r) + 0.7152 * linearize(a.g) + 0.0722 * linearize(a.b)
+            let l2 = 0.2126 * linearize(b.r) + 0.7152 * linearize(b.g) + 0.0722 * linearize(b.b)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
         for uiPreset in TerminalThemePreset.allPresets {
             let palette = ThemeAdapter.terminalPalette(for: uiPreset.id)
             XCTAssertEqual(palette.id, uiPreset.id)
             XCTAssertEqual(palette.ansiColors.count, 16)
             XCTAssertEqual(palette.swatchColors.count, 5)
+
+            // Independent WCAG 2.1 oracle: selected text must meet AA (>= 4.5:1) against its
+            // selection highlight, and the selection box must stand out from the canvas (>= 1.4:1).
+            let selectionTextContrast = wcagContrast(palette.selectionForeground, palette.selection)
+            XCTAssertGreaterThanOrEqual(
+                selectionTextContrast,
+                4.5,
+                "\(palette.name) selection foreground contrast \(selectionTextContrast) below WCAG AA"
+            )
+            let selectionBoxContrast = wcagContrast(palette.selection, palette.background)
+            XCTAssertGreaterThanOrEqual(
+                selectionBoxContrast,
+                1.4,
+                "\(palette.name) selection background contrast \(selectionBoxContrast) too faint against canvas"
+            )
         }
 
         // Unknown theme falls back safely to Obsidian Mint

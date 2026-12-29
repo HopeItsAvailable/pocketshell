@@ -62,8 +62,24 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
     public let accent: RGBColor
     public let cursor: RGBColor
     public let selection: RGBColor
+    public let selectionForeground: RGBColor
     public let ansiColors: [RGBColor]
     public let swatchColors: [RGBColor]
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case name
+        case background
+        case surface
+        case border
+        case foreground
+        case accent
+        case cursor
+        case selection
+        case selectionForeground
+        case ansiColors
+        case swatchColors
+    }
 
     public init(
         id: String,
@@ -75,6 +91,7 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
         accent: RGBColor,
         cursor: RGBColor,
         selection: RGBColor,
+        selectionForeground: RGBColor? = nil,
         ansiColors: [RGBColor],
         swatchColors: [RGBColor]
     ) {
@@ -87,8 +104,27 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
         self.accent = accent
         self.cursor = cursor
         self.selection = selection
+        self.selectionForeground = selectionForeground ?? foreground
         self.ansiColors = ansiColors
         self.swatchColors = swatchColors
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.name = try container.decode(String.self, forKey: .name)
+        self.background = try container.decode(RGBColor.self, forKey: .background)
+        self.surface = try container.decode(RGBColor.self, forKey: .surface)
+        self.border = try container.decode(RGBColor.self, forKey: .border)
+        let decodedForeground = try container.decode(RGBColor.self, forKey: .foreground)
+        self.foreground = decodedForeground
+        self.accent = try container.decode(RGBColor.self, forKey: .accent)
+        self.cursor = try container.decode(RGBColor.self, forKey: .cursor)
+        self.selection = try container.decode(RGBColor.self, forKey: .selection)
+        self.selectionForeground = try container.decodeIfPresent(RGBColor.self, forKey: .selectionForeground)
+            ?? decodedForeground
+        self.ansiColors = try container.decode([RGBColor].self, forKey: .ansiColors)
+        self.swatchColors = try container.decode([RGBColor].self, forKey: .swatchColors)
     }
 
     public var swiftTermAnsiColors: [SwiftTerm.Color] {
@@ -105,7 +141,8 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
         foreground: RGBColor(hex: "#E6EDF3"),
         accent: RGBColor(hex: "#6EF2A6"),
         cursor: RGBColor(hex: "#6EF2A6"),
-        selection: RGBColor(hex: "#243447"),
+        selection: RGBColor(hex: "#2B4C6F"),
+        selectionForeground: RGBColor(hex: "#F8FAFC"),
         ansiColors: [
             RGBColor(hex: "#141922"), // black
             RGBColor(hex: "#F87171"), // red
@@ -143,6 +180,7 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
         accent: RGBColor(hex: "#7AA2F7"),
         cursor: RGBColor(hex: "#7AA2F7"),
         selection: RGBColor(hex: "#33467C"),
+        selectionForeground: RGBColor(hex: "#E6ECFF"),
         ansiColors: [
             RGBColor(hex: "#15161E"),
             RGBColor(hex: "#F7768E"),
@@ -179,7 +217,8 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
         foreground: RGBColor(hex: "#F6D992"),
         accent: RGBColor(hex: "#F59E0B"),
         cursor: RGBColor(hex: "#F59E0B"),
-        selection: RGBColor(hex: "#3F2E14"),
+        selection: RGBColor(hex: "#543D1B"),
+        selectionForeground: RGBColor(hex: "#FFFBEB"),
         ansiColors: [
             RGBColor(hex: "#1C1710"),
             RGBColor(hex: "#EF4444"),
@@ -216,7 +255,8 @@ public struct TerminalThemePalette: Identifiable, Codable, Hashable, Sendable {
         foreground: RGBColor(hex: "#073642"),
         accent: RGBColor(hex: "#2AA198"),
         cursor: RGBColor(hex: "#268BD2"),
-        selection: RGBColor(hex: "#DCE4E7"),
+        selection: RGBColor(hex: "#BFD5DC"),
+        selectionForeground: RGBColor(hex: "#002B36"),
         ansiColors: [
             RGBColor(hex: "#073642"),
             RGBColor(hex: "#DC322F"),

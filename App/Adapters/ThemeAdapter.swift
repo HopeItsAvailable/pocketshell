@@ -13,7 +13,8 @@ enum ThemeAdapter {
         foreground: RGBColor(hex: "#F8F8F2"),
         accent: RGBColor(hex: "#50FA7B"),
         cursor: RGBColor(hex: "#50FA7B"),
-        selection: RGBColor(hex: "#44475A"),
+        selection: RGBColor(hex: "#4D5170"),
+        selectionForeground: RGBColor(hex: "#FFFFFF"),
         ansiColors: [
             RGBColor(hex: "#21222C"),
             RGBColor(hex: "#FF5555"),
@@ -50,7 +51,8 @@ enum ThemeAdapter {
         foreground: RGBColor(hex: "#93A1A1"),
         accent: RGBColor(hex: "#2AA198"),
         cursor: RGBColor(hex: "#2AA198"),
-        selection: RGBColor(hex: "#073642"),
+        selection: RGBColor(hex: "#1B5262"),
+        selectionForeground: RGBColor(hex: "#FDF6E3"),
         ansiColors: [
             RGBColor(hex: "#073642"),
             RGBColor(hex: "#DC322F"),
@@ -87,7 +89,8 @@ enum ThemeAdapter {
         foreground: RGBColor(hex: "#EBDBB2"),
         accent: RGBColor(hex: "#FABD2F"),
         cursor: RGBColor(hex: "#FABD2F"),
-        selection: RGBColor(hex: "#504945"),
+        selection: RGBColor(hex: "#5B524C"),
+        selectionForeground: RGBColor(hex: "#FBF1C7"),
         ansiColors: [
             RGBColor(hex: "#282828"),
             RGBColor(hex: "#CC241D"),
