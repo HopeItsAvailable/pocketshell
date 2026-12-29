@@ -186,7 +186,7 @@ final class SnippetAndHostModelTests: XCTestCase {
     func testSettingsModelDefaultsClampingAndLegacyDecoding() throws {
         let defaults = PocketshellSettingsModel()
         XCTAssertEqual(defaults.terminalFont, .jetBrainsMonoNerd)
-        XCTAssertEqual(defaults.dialCustomSlot, .copyScreen)
+        XCTAssertEqual(defaults.dialCustomSlot, .tmux)
         XCTAssertTrue(defaults.holdArrowEnabled)
         XCTAssertEqual(defaults.holdArrowZone, .rightHalf)
         XCTAssertEqual(defaults.trackpadHoldMilliseconds, 250)
@@ -232,10 +232,23 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertEqual(decoded.fontSize, 16)
         XCTAssertEqual(decoded.voiceAutoEnter, true)
         XCTAssertEqual(decoded.terminalFont, .jetBrainsMonoNerd)
-        XCTAssertEqual(decoded.dialCustomSlot, .copyScreen)
+        XCTAssertEqual(decoded.dialCustomSlot, .tmux)
         XCTAssertEqual(decoded.holdArrowZone, .rightHalf)
         XCTAssertFalse(decoded.voiceAutoSendAfterPause)
         XCTAssertEqual(decoded.voiceEngine, .appleOnDevice)
+
+        // Persisted settings with removed `copyScreen` or `selectMode` dial slot decode safely to `.tmux`.
+        for removedSlot in ["copyScreen", "selectMode"] {
+            let removedSlotJSON = """
+            {
+              "fontSize": 15,
+              "dialCustomSlot": "\(removedSlot)"
+            }
+            """
+            let migrated = try JSONDecoder().decode(PocketshellSettingsModel.self, from: Data(removedSlotJSON.utf8))
+            XCTAssertEqual(migrated.fontSize, 15)
+            XCTAssertEqual(migrated.dialCustomSlot, .tmux)
+        }
 
         let cleared = PocketshellSettingsModel(
             whisperEndpointURL: "",

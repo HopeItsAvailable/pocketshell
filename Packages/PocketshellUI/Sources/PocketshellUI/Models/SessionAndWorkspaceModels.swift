@@ -293,7 +293,7 @@ public struct PocketshellSettingsModel: Equatable, Hashable, Sendable, Codable {
     public init(
         fontSize: Double = 14.0,
         terminalFont: TerminalFontOption = .jetBrainsMonoNerd,
-        dialCustomSlot: CommandDialCustomSlot = .copyScreen,
+        dialCustomSlot: CommandDialCustomSlot = .tmux,
         holdArrowEnabled: Bool = true,
         holdArrowZone: HoldArrowZone = .rightHalf,
         trackpadHoldMilliseconds: Int = 250,
@@ -337,7 +337,7 @@ public struct PocketshellSettingsModel: Equatable, Hashable, Sendable, Codable {
         self.init(
             fontSize: try container.decodeIfPresent(Double.self, forKey: .fontSize) ?? 14.0,
             terminalFont: try container.decodeIfPresent(TerminalFontOption.self, forKey: .terminalFont) ?? .jetBrainsMonoNerd,
-            dialCustomSlot: try container.decodeIfPresent(CommandDialCustomSlot.self, forKey: .dialCustomSlot) ?? .copyScreen,
+            dialCustomSlot: (try? container.decodeIfPresent(CommandDialCustomSlot.self, forKey: .dialCustomSlot)) ?? .tmux,
             holdArrowEnabled: try container.decodeIfPresent(Bool.self, forKey: .holdArrowEnabled) ?? true,
             holdArrowZone: try container.decodeIfPresent(HoldArrowZone.self, forKey: .holdArrowZone) ?? .rightHalf,
             trackpadHoldMilliseconds: try container.decodeIfPresent(Int.self, forKey: .trackpadHoldMilliseconds) ?? 250,

@@ -1,6 +1,9 @@
 @preconcurrency import Citadel
 import CryptoKit
 import Foundation
+#if canImport(Network)
+import Network
+#endif
 import NIOCore
 @preconcurrency import NIOSSH
 import os
@@ -266,6 +269,324 @@ public enum LivenessProbe {
     }
 }
 
+/// Result of a `NetworkWakePreflight` TCP wake & Happy Eyeballs probe.
+public struct NetworkWakePreflightResult: Equatable, Sendable {
+    /// Resolved literal IPv4/IPv6 address returned by `NWConnection`, or `nil` if the probe
+    /// timed out, failed, or could not extract a concrete IP literal.
+    public let resolvedHost: String?
+    /// Whether the TCP wake probe reached `.ready` before timing out.
+    public let didReachReady: Bool
+
+    public init(resolvedHost: String?, didReachReady: Bool) {
+        self.resolvedHost = resolvedHost
+        self.didReachReady = didReachReady
+    }
+
+    /// Returns the preferred socket connect host: the resolved literal IP if non-empty,
+    /// otherwise the logical `fallbackHostname`.
+    public func effectiveConnectHost(fallbackHostname: String) -> String {
+        if let resolvedHost {
+            let trimmed = resolvedHost.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty {
+                return trimmed
+            }
+        }
+        return fallbackHostname
+    }
+}
+
+/// Classifies initial SSH connect errors to decide whether a single wake-probe retry is safe.
+public enum SSHConnectRetryPolicy {
+    /// Returns `true` for transient network/socket/VPN-wake failures and `false` for explicit
+    /// cancellations, host-key rejections, missing credentials, and authentication/crypto errors.
+    public static func isRetryableConnectError(_ error: Error) -> Bool {
+        if error is CancellationError {
+            return false
+        }
+        if error is HostKeyVerificationError || error is CitadelSSHError || error is AuthenticationFailed {
+            return false
+        }
+        if let clientError = error as? SSHClientError {
+            switch clientError {
+            case .unsupportedPasswordAuthentication,
+                 .unsupportedPrivateKeyAuthentication,
+                 .unsupportedHostBasedAuthentication,
+                 .allAuthenticationOptionsFailed:
+                return false
+            case .channelCreationFailed:
+                return true
+            }
+        }
+        if let citadelError = error as? CitadelError {
+            switch citadelError {
+            case .unsupported,
+                 .unauthorized,
+                 .cryptographicError,
+                 .invalidSignature,
+                 .signingError,
+                 .invalidKeySize:
+                return false
+            default:
+                return true
+            }
+        }
+        return true
+    }
+}
+
+#if canImport(Network)
+private final class NWConnectionBox: @unchecked Sendable {
+    let connection: NWConnection
+
+    init(_ connection: NWConnection) {
+        self.connection = connection
+    }
+}
+#endif
+
+/// Lightweight `Network.framework` (`NWConnection`) TCP pre-flight probe that wakes iOS
+/// VPN-on-Demand tunnels (such as Tailscale on 5G/Wi-Fi) and resolves the fastest reachable
+/// IPv4/IPv6 endpoint via Happy Eyeballs before opening a SwiftNIO/Citadel SSH socket.
+public enum NetworkWakePreflight {
+    public typealias ProbeHandler = @Sendable (
+        _ hostname: String,
+        _ port: Int,
+        _ timeout: Duration
+    ) async -> NetworkWakePreflightResult
+
+    public static let defaultTimeout: Duration = .milliseconds(2_800)
+    public static let defaultRetryDelay: Duration = .milliseconds(350)
+
+    /// Executes the TCP wake pre-flight probe + SSH socket connect with at most 1 clean retry
+    /// (re-running the wake probe) on transient initial connection failures.
+    ///
+    /// Passes the resolved IP literal (or `hostname` fallback) to `connect`, while callers keep
+    /// the logical `hostname` as the TOFU known-hosts key.
+    public static func connectWithWakeAndRetry<Connection: Sendable>(
+        hostname: String,
+        port: Int,
+        timeout: Duration = defaultTimeout,
+        retryDelay: Duration = defaultRetryDelay,
+        probe: ProbeHandler = liveProbe,
+        connect: @Sendable (_ connectHost: String, _ port: Int) async throws -> Connection
+    ) async throws -> Connection {
+        try Task.checkCancellation()
+
+        let firstProbe = await probe(hostname, port, timeout)
+        try Task.checkCancellation()
+        let firstConnectHost = firstProbe.effectiveConnectHost(fallbackHostname: hostname)
+
+        do {
+            return try await connect(firstConnectHost, port)
+        } catch {
+            guard !Task.isCancelled, SSHConnectRetryPolicy.isRetryableConnectError(error) else {
+                throw error
+            }
+
+            if retryDelay > .zero {
+                try await Task.sleep(for: retryDelay)
+            }
+            try Task.checkCancellation()
+
+            let retryProbe = await probe(hostname, port, timeout)
+            try Task.checkCancellation()
+            let retryConnectHost = retryProbe.effectiveConnectHost(fallbackHostname: hostname)
+            return try await connect(retryConnectHost, port)
+        }
+    }
+
+    /// Runs a short-lived `NWConnection` TCP probe on Apple platforms to trigger iOS VPN-on-Demand
+    /// wake and extract the winning Happy Eyeballs remote IP literal.
+    public static func liveProbe(
+        hostname: String,
+        port: Int,
+        timeout: Duration = defaultTimeout
+    ) async -> NetworkWakePreflightResult {
+        #if canImport(Network)
+        let trimmedHost = hostname.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !Task.isCancelled,
+              !trimmedHost.isEmpty,
+              let rawPort = UInt16(exactly: port),
+              rawPort > 0,
+              let nwPort = NWEndpoint.Port(rawValue: rawPort) else {
+            return NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false)
+        }
+
+        let connectionBox = NWConnectionBox(
+            NWConnection(
+                host: NWEndpoint.Host(trimmedHost),
+                port: nwPort,
+                using: .tcp
+            )
+        )
+
+        struct State: Sendable {
+            var continuation: CheckedContinuation<NetworkWakePreflightResult, Never>?
+            var resolvedResult: NetworkWakePreflightResult?
+            var timeoutTask: Task<Void, Never>?
+        }
+
+        let state = OSAllocatedUnfairLock(initialState: State())
+
+        let finish: @Sendable (NetworkWakePreflightResult) -> Void = { result in
+            let actions = state.withLock { s -> (CheckedContinuation<NetworkWakePreflightResult, Never>?, Task<Void, Never>?, Bool) in
+                guard s.resolvedResult == nil else {
+                    return (nil, nil, false)
+                }
+                s.resolvedResult = result
+                let cont = s.continuation
+                s.continuation = nil
+                let timer = s.timeoutTask
+                s.timeoutTask = nil
+                return (cont, timer, true)
+            }
+            guard actions.2 else { return }
+            actions.1?.cancel()
+            connectionBox.connection.stateUpdateHandler = nil
+            connectionBox.connection.cancel()
+            actions.0?.resume(returning: result)
+        }
+
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                let immediateResult = state.withLock { s -> NetworkWakePreflightResult? in
+                    if let resolved = s.resolvedResult {
+                        return resolved
+                    }
+                    s.continuation = continuation
+                    return nil
+                }
+                if let immediateResult {
+                    connectionBox.connection.stateUpdateHandler = nil
+                    connectionBox.connection.cancel()
+                    continuation.resume(returning: immediateResult)
+                    return
+                }
+
+                let timeoutTask = Task {
+                    do {
+                        try await Task.sleep(for: timeout)
+                        finish(NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false))
+                    } catch {
+                    }
+                }
+
+                let shouldCancel = state.withLock { s -> Bool in
+                    if s.resolvedResult != nil {
+                        return true
+                    }
+                    s.timeoutTask = timeoutTask
+                    return false
+                }
+                if shouldCancel {
+                    timeoutTask.cancel()
+                    connectionBox.connection.stateUpdateHandler = nil
+                    connectionBox.connection.cancel()
+                    return
+                }
+
+                let queue = DispatchQueue(label: "com.pocketshell.network-wake-preflight", qos: .userInitiated)
+                connectionBox.connection.stateUpdateHandler = { nwState in
+                    switch nwState {
+                    case .ready:
+                        let ip = Self.extractIPAddress(from: connectionBox.connection.currentPath?.remoteEndpoint)
+                        finish(NetworkWakePreflightResult(resolvedHost: ip, didReachReady: true))
+                    case .failed, .cancelled:
+                        finish(NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false))
+                    case .setup, .waiting, .preparing:
+                        // Stay alive during `.waiting` so iOS VPN-on-Demand (Tailscale) can wake
+                        // the tunnel before `timeout` elapses.
+                        break
+                    @unknown default:
+                        break
+                    }
+                }
+                connectionBox.connection.start(queue: queue)
+            }
+        } onCancel: {
+            finish(NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false))
+        }
+        #else
+        return NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false)
+        #endif
+    }
+
+    #if canImport(Network)
+    internal static func extractIPAddress(from endpoint: NWEndpoint?) -> String? {
+        guard case .hostPort(let host, _) = endpoint else {
+            return nil
+        }
+        switch host {
+        case .ipv4(let address):
+            return formatIPv4(bytes: address.rawValue)
+        case .ipv6(let address):
+            if let mappedIPv4 = address.asIPv4 {
+                return formatIPv4(bytes: mappedIPv4.rawValue)
+            }
+            if address.isLinkLocal {
+                return nil
+            }
+            return formatIPv6(bytes: address.rawValue)
+        case .name:
+            return nil
+        @unknown default:
+            return nil
+        }
+    }
+    #endif
+
+    /// Formats a 4-byte IPv4 address into dotted-decimal form without interface suffixes.
+    public static func formatIPv4(bytes: Data) -> String? {
+        let octets = Array(bytes)
+        guard octets.count == 4 else { return nil }
+        return "\(octets[0]).\(octets[1]).\(octets[2]).\(octets[3])"
+    }
+
+    /// Formats a 16-byte IPv6 address into canonical RFC 5952 compressed form.
+    public static func formatIPv6(bytes: Data) -> String? {
+        let raw = Array(bytes)
+        guard raw.count == 16 else { return nil }
+
+        var groups: [UInt16] = []
+        groups.reserveCapacity(8)
+        for idx in stride(from: 0, to: 16, by: 2) {
+            let value = (UInt16(raw[idx]) << 8) | UInt16(raw[idx + 1])
+            groups.append(value)
+        }
+
+        // Find longest consecutive zero run of length >= 2 for `::` compression.
+        var bestStart = -1
+        var bestLength = 0
+        var runStart = -1
+        var runLength = 0
+        for (idx, group) in groups.enumerated() {
+            if group == 0 {
+                if runStart == -1 {
+                    runStart = idx
+                    runLength = 1
+                } else {
+                    runLength += 1
+                }
+                if runLength > bestLength {
+                    bestStart = runStart
+                    bestLength = runLength
+                }
+            } else {
+                runStart = -1
+                runLength = 0
+            }
+        }
+
+        if bestLength < 2 {
+            return groups.map { String($0, radix: 16) }.joined(separator: ":")
+        }
+
+        let left = groups[0..<bestStart].map { String($0, radix: 16) }.joined(separator: ":")
+        let right = groups[(bestStart + bestLength)..<8].map { String($0, radix: 16) }.joined(separator: ":")
+        return "\(left)::\(right)"
+    }
+}
+
 /// Sendable credential snapshot used to construct `Citadel.SSHAuthenticationMethod` inside `@Sendable` closures.
 private enum ResolvedSSHCredential: Sendable {
     case password(username: String, password: String)
@@ -470,7 +791,10 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
         hostKeyValidator: SSHHostKeyValidator? = nil,
         onHostKeyChallenge: HostKeyChallengeHandler? = nil,
         keepaliveInterval: Duration = CitadelSSHClient.defaultKeepaliveInterval,
-        livenessProbeTimeout: Duration = CitadelSSHClient.defaultLivenessProbeTimeout
+        livenessProbeTimeout: Duration = CitadelSSHClient.defaultLivenessProbeTimeout,
+        preflightProbe: @escaping NetworkWakePreflight.ProbeHandler = NetworkWakePreflight.liveProbe,
+        preflightTimeout: Duration = NetworkWakePreflight.defaultTimeout,
+        connectRetryDelay: Duration = NetworkWakePreflight.defaultRetryDelay
     ) {
         self.hostStore = hostStore
         self.knownHostsStore = knownHostsStore
@@ -495,7 +819,10 @@ public final class CitadelSSHClient: TerminalTransportProtocol {
         self.internalState = InternalState(
             stateContinuation: statePair.continuation,
             outputContinuation: outputPair.continuation,
-            livenessProbeTimeout: livenessProbeTimeout
+            livenessProbeTimeout: livenessProbeTimeout,
+            preflightProbe: preflightProbe,
+            preflightTimeout: preflightTimeout,
+            connectRetryDelay: connectRetryDelay
         )
     }
 
@@ -667,15 +994,24 @@ private actor InternalState {
     private let stateContinuation: AsyncStream<SessionState>.Continuation
     private let outputContinuation: AsyncStream<Data>.Continuation
     private let livenessProbeTimeout: Duration
+    private let preflightProbe: NetworkWakePreflight.ProbeHandler
+    private let preflightTimeout: Duration
+    private let connectRetryDelay: Duration
 
     init(
         stateContinuation: AsyncStream<SessionState>.Continuation,
         outputContinuation: AsyncStream<Data>.Continuation,
-        livenessProbeTimeout: Duration
+        livenessProbeTimeout: Duration,
+        preflightProbe: @escaping NetworkWakePreflight.ProbeHandler,
+        preflightTimeout: Duration,
+        connectRetryDelay: Duration
     ) {
         self.stateContinuation = stateContinuation
         self.outputContinuation = outputContinuation
         self.livenessProbeTimeout = livenessProbeTimeout
+        self.preflightProbe = preflightProbe
+        self.preflightTimeout = preflightTimeout
+        self.connectRetryDelay = connectRetryDelay
     }
 
     private func bumpSessionID() -> UInt64 {
@@ -755,26 +1091,37 @@ private actor InternalState {
             throw CancellationError()
         }
 
-        var settings = SSHClientSettings(
-            host: profile.hostname,
-            port: profile.port,
-            authenticationMethod: {
-                (try? credential.makeAuthenticationMethod())
-                    ?? .passwordBased(username: profile.username, password: "")
-            },
-            hostKeyValidator: hostKeyValidator
-        )
-        settings.algorithms = .all
-        settings.connectTimeout = .seconds(20)
+        let probe = self.preflightProbe
+        let probeTimeout = self.preflightTimeout
+        let retryDelay = self.connectRetryDelay
 
         let connectedBox: SSHClientBox
         do {
-            let sshClient = try await withTaskCancellationHandler {
-                try await SSHClient.connect(to: settings)
+            connectedBox = try await withTaskCancellationHandler {
+                try await NetworkWakePreflight.connectWithWakeAndRetry(
+                    hostname: profile.hostname,
+                    port: profile.port,
+                    timeout: probeTimeout,
+                    retryDelay: retryDelay,
+                    probe: probe
+                ) { connectHost, connectPort in
+                    var settings = SSHClientSettings(
+                        host: connectHost,
+                        port: connectPort,
+                        authenticationMethod: {
+                            (try? credential.makeAuthenticationMethod())
+                                ?? .passwordBased(username: profile.username, password: "")
+                        },
+                        hostKeyValidator: hostKeyValidator
+                    )
+                    settings.algorithms = .all
+                    settings.connectTimeout = .seconds(20)
+                    let sshClient = try await SSHClient.connect(to: settings)
+                    return SSHClientBox(sshClient)
+                }
             } onCancel: {
                 hostKeyValidationToken?.cancel()
             }
-            connectedBox = SSHClientBox(sshClient)
         } catch {
             hostKeyValidationToken?.cancel()
             if self.hostKeyValidationToken === hostKeyValidationToken {

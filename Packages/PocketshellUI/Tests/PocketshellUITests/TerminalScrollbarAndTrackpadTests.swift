@@ -226,7 +226,7 @@ final class TerminalScrollbarAndTrackpadTests: XCTestCase {
         )
     }
 
-    func testHoldArrowZonesAndCopyZoneComplementGeometry() {
+    func testHoldArrowZonesAndInlineSelectionPassthroughComplementGeometry() {
         let bounds = CGRect(x: 0, y: 0, width: 400, height: 800)
         let puckSize = CGSize(width: 92, height: 92)
         let trailingStrip: CGFloat = 36
@@ -235,35 +235,41 @@ final class TerminalScrollbarAndTrackpadTests: XCTestCase {
         let rightTop = CGPoint(x: 280, y: 200)
         let leftBottom = CGPoint(x: 100, y: 600)
         let rightBottom = CGPoint(x: 280, y: 550)
+        let scrollbarPoint = CGPoint(x: 380, y: 300)
+        let dialPuckPoint = CGPoint(x: 330, y: 740)
 
-        // Right Half Arrows / Left Copy
+        // Right Half Arrows / Left Select
         XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: rightTop, in: bounds, zone: .rightHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
         XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: leftTop, in: bounds, zone: .rightHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: leftTop, in: bounds, zone: .rightHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: rightTop, in: bounds, zone: .rightHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: leftTop, in: bounds, zone: .rightHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: rightTop, in: bounds, zone: .rightHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
 
-        // Left Half Arrows / Right Copy
+        // Left Half Arrows / Right Select
         XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: leftTop, in: bounds, zone: .leftHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
         XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: rightTop, in: bounds, zone: .leftHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: rightTop, in: bounds, zone: .leftHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: rightTop, in: bounds, zone: .leftHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
 
-        // Top Half Arrows / Bottom Copy
+        // Top Half Arrows / Bottom Select
         XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: leftTop, in: bounds, zone: .topHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
         XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: leftBottom, in: bounds, zone: .topHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: leftBottom, in: bounds, zone: .topHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: leftBottom, in: bounds, zone: .topHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
 
-        // Bottom Half Arrows / Top Copy
+        // Bottom Half Arrows / Top Select
         XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: rightBottom, in: bounds, zone: .bottomHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
         XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: rightTop, in: bounds, zone: .bottomHalf, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: rightTop, in: bounds, zone: .bottomHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: rightTop, in: bounds, zone: .bottomHalf, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
 
-        // Full Screen Arrows -> copy hold never intercepts inside canvas
+        // Full Screen Arrows -> inline selection never competes with arrow trackpad inside canvas
         XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: leftTop, in: bounds, zone: .fullScreen, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: leftTop, in: bounds, zone: .fullScreen, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: leftTop, in: bounds, zone: .fullScreen, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
 
-        // Off / Full Screen Copy (or toggle disabled) -> arrows off, full canvas copy hold active
+        // Off (Full Screen Select) or toggle disabled -> arrow trackpad off, full canvas inline selection active
         XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAcceptTouch(at: rightTop, in: bounds, zone: .off, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: rightTop, in: bounds, zone: .off, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
-        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAcceptCopyHold(at: rightTop, in: bounds, zone: .rightHalf, isArrowTrackpadEnabled: false, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: rightTop, in: bounds, zone: .off, isArrowTrackpadEnabled: true, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertTrue(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: rightTop, in: bounds, zone: .rightHalf, isArrowTrackpadEnabled: false, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+
+        // Scrollbar strip and CommandDial puck remain excluded from inline selection too.
+        XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: scrollbarPoint, in: bounds, zone: .off, isArrowTrackpadEnabled: false, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
+        XCTAssertFalse(HoldArrowTrackpadOverlay.shouldAllowInlineSelection(at: dialPuckPoint, in: bounds, zone: .off, isArrowTrackpadEnabled: false, excludedBottomRightSize: puckSize, excludedTrailingWidth: trailingStrip))
     }
 }

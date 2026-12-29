@@ -121,6 +121,11 @@ public enum WrappedURLDetector {
     private static let verticalBorderChars: Set<Character> = [
         "│", "┃", "║", "┆", "┇", "┊", "┋", "|"
     ]
+    /// Box-drawing vertical scrollbar/gutter glyphs drawn at the far-right viewport edge by
+    /// TUIs such as `herdr` on rows where a scrollbar thumb sits (excluding ASCII `|`).
+    private static let verticalScrollbarChars: Set<Character> = [
+        "│", "┃", "║", "┆", "┇", "┊", "┋"
+    ]
     private static let bulletLeadingChars: Set<Character> = [
         "•", "◦", "▪", "▫", "▸", "▹", "→", "‣"
     ]
@@ -133,6 +138,10 @@ public enum WrappedURLDetector {
         let leftBorderCol: Int?
         let rightBorder: Character?
         let rightBorderCol: Int?
+        /// True when `rightBorderCol` sits at the far-right terminal edge with no non-whitespace
+        /// content to its right across rows (e.g., `herdr` scrollbar thumb `│`/`┃` on some rows
+        /// and spaces on adjacent rows).
+        let isOptionalRightEdgeBorder: Bool
     }
 
     private struct RowVisualMetrics {
@@ -262,15 +271,18 @@ public enum WrappedURLDetector {
             return nil
         }
 
+        let windowWidth = rowMetrics.map(\.visualColumnCount).max() ?? 0
+
         guard let paneBounds = detectPaneBounds(
-            in: rowMetrics[tappedRow],
-            aroundCharOffset: targetCharOffset
+            in: rowMetrics,
+            tappedRow: tappedRow,
+            aroundCharOffset: targetCharOffset,
+            windowWidth: windowWidth
         ) else {
             return nil
         }
 
         let layouts = rowMetrics.map { parseLayout(for: $0, pane: paneBounds) }
-        let windowWidth = rowMetrics.map(\.visualColumnCount).max() ?? 0
 
         func otherPaneMaxContentEnd(excluding rowIndex: Int) -> Int {
             var maxEnd = 0
@@ -443,10 +455,31 @@ public enum WrappedURLDetector {
         return false
     }
 
+    private static func isFarRightEdgeScrollbarColumn(
+        _ col: Int,
+        in allRows: [RowVisualMetrics],
+        windowWidth: Int
+    ) -> Bool {
+        guard windowWidth >= 4, col >= windowWidth - 2 else {
+            return false
+        }
+        for metrics in allRows {
+            for idx in 0..<metrics.chars.count where metrics.charStartCols[idx] > col {
+                if !metrics.chars[idx].isWhitespace {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
     private static func detectPaneBounds(
-        in metrics: RowVisualMetrics,
-        aroundCharOffset targetCharOffset: Int
+        in rowMetrics: [RowVisualMetrics],
+        tappedRow: Int,
+        aroundCharOffset targetCharOffset: Int,
+        windowWidth: Int
     ) -> PaneBounds? {
+        let metrics = rowMetrics[tappedRow]
         guard metrics.chars.indices.contains(targetCharOffset),
               !verticalBorderChars.contains(metrics.chars[targetCharOffset]) else {
             return nil
@@ -466,21 +499,58 @@ public enum WrappedURLDetector {
 
         var rightBorder: Character?
         var rightBorderCol: Int?
+        var isOptionalRightEdgeBorder = false
         var rightIdx = targetCharOffset + 1
         while rightIdx < metrics.chars.count {
             if verticalBorderChars.contains(metrics.chars[rightIdx]) {
-                rightBorder = metrics.chars[rightIdx]
-                rightBorderCol = metrics.charStartCols[rightIdx]
+                let candidateChar = metrics.chars[rightIdx]
+                let candidateCol = metrics.charStartCols[rightIdx]
+                rightBorder = candidateChar
+                rightBorderCol = candidateCol
+                if verticalScrollbarChars.contains(candidateChar),
+                   isFarRightEdgeScrollbarColumn(candidateCol, in: rowMetrics, windowWidth: windowWidth) {
+                    isOptionalRightEdgeBorder = true
+                }
                 break
             }
             rightIdx += 1
+        }
+
+        // If the tapped row has a blank scrollbar slot at the far-right edge while a nearby
+        // row shows a `herdr` scrollbar thumb (`│`/`┃`), recognize the shared optional right gutter.
+        if rightBorder == nil, windowWidth >= 4 {
+            let minRow = max(0, tappedRow - 6)
+            let maxRow = min(rowMetrics.count - 1, tappedRow + 6)
+            let minCandidateCol = max(windowWidth - 2, (leftBorderCol ?? -1) + 1)
+
+            outer: for neighborRow in minRow...maxRow where neighborRow != tappedRow {
+                let neighbor = rowMetrics[neighborRow]
+                for idx in stride(from: neighbor.chars.count - 1, through: 0, by: -1) {
+                    let col = neighbor.charStartCols[idx]
+                    guard col >= minCandidateCol else { break }
+                    let ch = neighbor.chars[idx]
+                    guard verticalScrollbarChars.contains(ch),
+                          isFarRightEdgeScrollbarColumn(col, in: rowMetrics, windowWidth: windowWidth) else {
+                        continue
+                    }
+                    if let tappedIdx = metrics.characterIndex(atVisualColumn: col),
+                       !metrics.chars[tappedIdx].isWhitespace {
+                        continue
+                    }
+                    rightBorder = ch
+                    rightBorderCol = col
+                    isOptionalRightEdgeBorder = true
+                    break outer
+                }
+            }
         }
 
         return PaneBounds(
             leftBorder: leftBorder,
             leftBorderCol: leftBorderCol,
             rightBorder: rightBorder,
-            rightBorderCol: rightBorderCol
+            rightBorderCol: rightBorderCol,
+            isOptionalRightEdgeBorder: isOptionalRightEdgeBorder
         )
     }
 
@@ -508,16 +578,48 @@ public enum WrappedURLDetector {
 
         let paneEndCharIndex: Int
         let paneEndVisualCol: Int
+        var resolvedRightBorder: Character? = pane.rightBorder
+        var resolvedRightBorderCol: Int? = pane.rightBorderCol
+
         if let expectedRightBorder = pane.rightBorder,
            let expectedRightCol = pane.rightBorderCol {
-            guard let rightIdx = metrics.characterIndex(atVisualColumn: expectedRightCol),
-                  chars[rightIdx] == expectedRightBorder,
-                  metrics.charStartCols[rightIdx] == expectedRightCol,
-                  rightIdx >= paneStartCharIndex else {
-                return nil
+            if pane.isOptionalRightEdgeBorder {
+                if let rightIdx = metrics.characterIndex(atVisualColumn: expectedRightCol),
+                   rightIdx >= paneStartCharIndex {
+                    let ch = chars[rightIdx]
+                    if verticalScrollbarChars.contains(ch),
+                       metrics.charStartCols[rightIdx] == expectedRightCol {
+                        paneEndCharIndex = rightIdx
+                        paneEndVisualCol = expectedRightCol
+                        resolvedRightBorder = ch
+                        resolvedRightBorderCol = expectedRightCol
+                    } else if ch == " " {
+                        paneEndCharIndex = rightIdx
+                        paneEndVisualCol = expectedRightCol
+                        resolvedRightBorder = nil
+                        resolvedRightBorderCol = expectedRightCol
+                    } else {
+                        paneEndCharIndex = chars.count
+                        paneEndVisualCol = metrics.visualColumnCount
+                        resolvedRightBorder = nil
+                        resolvedRightBorderCol = nil
+                    }
+                } else {
+                    paneEndCharIndex = chars.count
+                    paneEndVisualCol = metrics.visualColumnCount
+                    resolvedRightBorder = nil
+                    resolvedRightBorderCol = expectedRightCol
+                }
+            } else {
+                guard let rightIdx = metrics.characterIndex(atVisualColumn: expectedRightCol),
+                      chars[rightIdx] == expectedRightBorder,
+                      metrics.charStartCols[rightIdx] == expectedRightCol,
+                      rightIdx >= paneStartCharIndex else {
+                    return nil
+                }
+                paneEndCharIndex = rightIdx
+                paneEndVisualCol = expectedRightCol
             }
-            paneEndCharIndex = rightIdx
-            paneEndVisualCol = expectedRightCol
         } else {
             paneEndCharIndex = chars.count
             paneEndVisualCol = metrics.visualColumnCount
@@ -570,8 +672,8 @@ public enum WrappedURLDetector {
             contentStartCharIndex: contentStart,
             contentEndCharIndex: contentEnd,
             contentEndVisualCol: contentEndVisualCol,
-            rightBorder: pane.rightBorder,
-            rightBorderCol: pane.rightBorderCol
+            rightBorder: resolvedRightBorder,
+            rightBorderCol: resolvedRightBorderCol
         )
     }
 
@@ -630,14 +732,29 @@ public enum WrappedURLDetector {
         }
 
         // 1. Consistent left frame: same optional left border at the same visual column and either
-        //    identical left indent or a hanging indent matching a bullet/numbered list body column.
+        //    identical left indent, a hanging indent matching a bullet/numbered list body column,
+        //    or a bounded markdown-list TUI indent delta when `previous` ends with an open URL.
         guard previous.leftBorder == next.leftBorder,
               previous.leftBorderCol == next.leftBorderCol else {
             return false
         }
+        let nextLeadingToken = leadingToken(in: next)
         let sameIndent = previous.leftIndentVisualCols == next.leftIndentVisualCols
         let matchesListHangingIndent = previous.listBodyStartVisualCol == next.leftIndentVisualCols
-        guard sameIndent || matchesListHangingIndent else {
+        let matchesBoundedTUIIndentDelta: Bool
+        if sameIndent || matchesListHangingIndent {
+            matchesBoundedTUIIndentDelta = false
+        } else {
+            let indentDelta = abs(previous.leftIndentVisualCols - next.leftIndentVisualCols)
+            let isDedentToOuterMargin = next.leftIndentVisualCols < previous.leftIndentVisualCols
+            let isHangingURLContinuation = next.leftIndentVisualCols > previous.leftIndentVisualCols
+                && hasStrongURLContinuationSyntax(nextLeadingToken)
+            matchesBoundedTUIIndentDelta = indentDelta <= 6
+                && next.leftIndentVisualCols <= 8
+                && endsWithOpenURLOrContinuation(previous)
+                && (isDedentToOuterMargin || isHangingURLContinuation)
+        }
+        guard sameIndent || matchesListHangingIndent || matchesBoundedTUIIndentDelta else {
             return false
         }
 
@@ -650,7 +767,6 @@ public enum WrappedURLDetector {
             return false
         }
 
-        let nextLeadingToken = leadingToken(in: next)
         if prevLastChar == "?" {
             guard nextLeadingToken.contains("=") else {
                 return false
@@ -685,11 +801,15 @@ public enum WrappedURLDetector {
         //      content width and either `next`'s leading token has URL continuation structure or
         //      `previous` reaches the pane's prose right margin.
         let rightEdge: Int
-        let hasMatchedRightBorder = previous.rightBorder != nil
-            && previous.rightBorder == next.rightBorder
+        let hasMatchedRightBorderCol = previous.rightBorderCol != nil
             && previous.rightBorderCol == next.rightBorderCol
+            && (previous.rightBorder == next.rightBorder
+                || previous.rightBorder == nil
+                || next.rightBorder == nil
+                || (previous.rightBorder.map(verticalScrollbarChars.contains) == true
+                    && next.rightBorder.map(verticalScrollbarChars.contains) == true))
 
-        if hasMatchedRightBorder, let borderCol = previous.rightBorderCol {
+        if hasMatchedRightBorderCol, let borderCol = previous.rightBorderCol {
             rightEdge = borderCol
         } else {
             rightEdge = max(previous.paneEndVisualCol, windowWidth)
@@ -771,6 +891,19 @@ public enum WrappedURLDetector {
         }
 
         return false
+    }
+
+    /// Strict URL structural punctuation (`/` `?` `=` `&` `#` `%`) used to distinguish a hanging
+    /// URL path/query continuation from an unrelated more-indented plain-text child line.
+    private static func hasStrongURLContinuationSyntax(_ token: ArraySlice<Character>) -> Bool {
+        token.contains { ch in
+            switch ch {
+            case "/", "?", "=", "&", "#", "%":
+                return true
+            default:
+                return false
+            }
+        }
     }
 
     private static func hasURLContinuationSignal(_ token: ArraySlice<Character>) -> Bool {

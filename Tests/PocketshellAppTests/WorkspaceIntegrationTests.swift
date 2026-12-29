@@ -704,7 +704,7 @@ final class WorkspaceIntegrationTests: XCTestCase {
     }
 
     @MainActor
-    func testCopySheetSelectModeWhisperKeychainAndBundledNerdFont() throws {
+    func testDirectInlineSelectionZonesWhisperKeychainAndBundledNerdFont() throws {
         let harness = makeTestHarness()
         defer { UserDefaults(suiteName: harness.defaultsSuite)?.removePersistentDomain(forName: harness.defaultsSuite) }
 
@@ -712,20 +712,25 @@ final class WorkspaceIntegrationTests: XCTestCase {
         store.loadInitialHosts()
         let session = try XCTUnwrap(store.openSession(for: store.hosts[0]))
 
-        // Select Mode toggles cleanly and exits when Copy Screen Sheet opens
-        store.handleCommandDialAction(.toggleSelectMode)
-        XCTAssertTrue(store.isSelectModeActive)
+        let bounds = CGRect(x: 0, y: 0, width: 390, height: 700)
+        let leftPoint = CGPoint(x: 80, y: 240)
+        let rightPoint = CGPoint(x: 280, y: 240)
 
-        store.presentCopyScreenSheet()
-        XCTAssertFalse(store.isSelectModeActive)
-        XCTAssertEqual(store.copySheetPayload?.title, session.host.name)
+        // Default settings: Right Half Arrows / Left Select -> inline selection allowed on left only
+        XCTAssertEqual(store.settings.dialCustomSlot, .tmux)
+        XCTAssertEqual(session.terminalBridge.shouldAllowInlineSelectionAt?(leftPoint, bounds), true)
+        XCTAssertEqual(session.terminalBridge.shouldAllowInlineSelectionAt?(rightPoint, bounds), false)
 
-        let secondSession = try XCTUnwrap(store.openSession(for: store.hosts[1]))
-        store.handleCommandDialAction(.toggleSelectMode)
-        XCTAssertTrue(store.isSelectModeActive)
-        store.closeTab(secondSession.id)
-        XCTAssertFalse(store.isSelectModeActive)
-        XCTAssertEqual(store.activeSessionID, session.id)
+        // Switching zone to `.off` allows inline selection across the full terminal canvas
+        var updated = store.settings
+        updated.holdArrowZone = .off
+        store.applyUpdatedSettings(updated)
+        XCTAssertEqual(session.terminalBridge.shouldAllowInlineSelectionAt?(leftPoint, bounds), true)
+        XCTAssertEqual(session.terminalBridge.shouldAllowInlineSelectionAt?(rightPoint, bounds), true)
+
+        // Returning to Hosts screen disables inline terminal selection
+        store.returnToHosts()
+        XCTAssertEqual(session.terminalBridge.shouldAllowInlineSelectionAt?(leftPoint, bounds), false)
 
         // Whisper API key persists in Keychain (not UserDefaults) and clears cleanly
         XCTAssertFalse(store.hasSavedWhisperAPIKey)

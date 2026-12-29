@@ -106,18 +106,6 @@ struct AppShellView: View {
                 }
             )
         }
-        .sheet(item: $bindableStore.copySheetPayload) { payload in
-            TerminalCopySheetView(
-                payload: payload,
-                fontSize: store.settings.fontSize,
-                fontPostScriptName: store.settings.terminalFont.postScriptName,
-                onDone: {
-                    store.copySheetPayload = nil
-                }
-            )
-            .presentationDetents([.medium, .large])
-            .presentationDragIndicator(.visible)
-        }
         .sheet(isPresented: $bindableStore.isMediaIntakePresented) {
             if let activeSession = store.activeSession {
                 MediaIntakeSheet(coordinator: activeSession.uploadCoordinator)
@@ -279,7 +267,6 @@ struct AppShellView: View {
             settings: store.settings,
             snippets: store.snippets,
             isVoiceOverlayPresented: store.isVoiceOverlayPresented,
-            isSelectModeActive: store.isSelectModeActive,
             keyEncoder: $bindableStore.keyEncoder,
             drawerPanel: $bindableStore.drawerPanel,
             isExtraKeysVisible: $bindableStore.isExtraKeysVisible,
@@ -313,12 +300,6 @@ struct AppShellView: View {
             },
             onImageTap: {
                 store.presentMediaIntake()
-            },
-            onRequestCopyScreen: {
-                store.presentCopyScreenSheet()
-            },
-            onExitSelectMode: {
-                store.exitSelectMode()
             },
             onInsertSnippet: { snippet, runImmediately in
                 store.insertSnippet(snippet, runImmediately: runImmediately)

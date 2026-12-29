@@ -36,47 +36,52 @@ public enum CommandDialTmuxAction: String, CaseIterable, Equatable, Hashable, Se
 
 /// Configurable action placed in the Radial CommandDial's customizable tile slot.
 public enum CommandDialCustomSlot: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable, Codable {
-    case copyScreen
-    case selectMode
-    case arrowPad
     case tmux
     case snippets
+    case pasteClipboard
+    case arrowPad
 
     public var id: String { rawValue }
 
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let rawValue = try container.decode(String.self)
+        self = CommandDialCustomSlot(rawValue: rawValue) ?? .tmux
+    }
+
     public var displayName: String {
         switch self {
-        case .copyScreen:
-            return "Copy Screen"
-        case .selectMode:
-            return "Select Mode"
-        case .arrowPad:
-            return "Arrow Pad"
         case .tmux:
             return "Tmux"
         case .snippets:
             return "Snippets"
+        case .pasteClipboard:
+            return "Paste"
+        case .arrowPad:
+            return "Arrow Pad"
         }
     }
 
     /// Radial dial node inserted into the customizable tile slot.
     public var dialNode: CommandDialNode {
         switch self {
-        case .copyScreen:
+        case .tmux:
+            return CommandDialNode.tmuxSubmenuNode
+        case .snippets:
             return CommandDialNode(
-                id: "custom.copy_screen",
-                title: "Copy Screen",
-                symbolName: "doc.on.doc",
-                shortText: "Copy",
-                action: .copyScreen
+                id: "custom.snippets",
+                title: "Snippets",
+                symbolName: "curlybraces",
+                shortText: "{}",
+                action: .openSnippets
             )
-        case .selectMode:
+        case .pasteClipboard:
             return CommandDialNode(
-                id: "custom.select_mode",
-                title: "Select Mode",
-                symbolName: "selection.pin.in.out",
-                shortText: "Sel",
-                action: .toggleSelectMode
+                id: "custom.paste_clipboard",
+                title: "Paste",
+                symbolName: "doc.on.clipboard.fill",
+                shortText: "Paste",
+                action: .pasteClipboard
             )
         case .arrowPad:
             return CommandDialNode(
@@ -111,16 +116,6 @@ public enum CommandDialCustomSlot: String, CaseIterable, Identifiable, Equatable
                     )
                 ]
             )
-        case .tmux:
-            return CommandDialNode.tmuxSubmenuNode
-        case .snippets:
-            return CommandDialNode(
-                id: "custom.snippets",
-                title: "Snippets",
-                symbolName: "curlybraces",
-                shortText: "{}",
-                action: .openSnippets
-            )
         }
     }
 }
@@ -131,8 +126,6 @@ public enum CommandDialAction: Equatable, Hashable, Sendable, Codable {
     case uploadImage
     case pasteClipboard
     case openSnippets
-    case copyScreen
-    case toggleSelectMode
     case sendKey(QuickKey)
     case tmux(CommandDialTmuxAction)
     case toggleKeyboard
@@ -144,8 +137,7 @@ public enum CommandDialAction: Equatable, Hashable, Sendable, Codable {
             return key.baseSequence
         case .tmux(let tmuxAction):
             return tmuxAction.terminalSequence
-        case .openVoice, .uploadImage, .pasteClipboard, .openSnippets,
-             .copyScreen, .toggleSelectMode, .toggleKeyboard:
+        case .openVoice, .uploadImage, .pasteClipboard, .openSnippets, .toggleKeyboard:
             return nil
         }
     }

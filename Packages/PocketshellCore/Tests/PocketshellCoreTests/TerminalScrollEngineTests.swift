@@ -274,10 +274,14 @@ final class TerminalScrollEngineTests: XCTestCase {
         // Pocketshell's ExtraKeysDrawerView sits above the iOS software keyboard.
         XCTAssertNil(view.inputAccessoryView)
 
-        // Built-in 0.7s long-press context menu recognizer must be disabled to prevent accidental
-        // Select/Copy/Paste popups while scrolling or using HoldArrowTrackpadOverlay.
+        // Built-in 0.7s long-press context menu recognizer must be disabled, while our dedicated
+        // 0.35s direct inline selection long-press recognizer is installed and enabled.
         let longPressRecognizers = (view.gestureRecognizers ?? []).compactMap { $0 as? UILongPressGestureRecognizer }
-        XCTAssertTrue(longPressRecognizers.allSatisfy { !$0.isEnabled })
+        let inlineLongPress = try XCTUnwrap(view.inlineSelectionLongPressGesture)
+        XCTAssertTrue(inlineLongPress.isEnabled)
+        XCTAssertEqual(inlineLongPress.minimumPressDuration, PocketshellTerminalView.inlineSelectionHoldDuration, accuracy: 0.001)
+        let builtInLongPresses = longPressRecognizers.filter { $0 !== inlineLongPress }
+        XCTAssertTrue(builtInLongPresses.allSatisfy { !$0.isEnabled })
 
         // Attempting to add an external UIPanGestureRecognizer (like SwiftTerm's panMouseGesture
         // or panSelectionGesture) must be blocked while preserving wheelScrollPanGesture.
@@ -352,6 +356,72 @@ final class TerminalScrollEngineTests: XCTestCase {
         XCTAssertEqual(bridge.scrollState.mode, .normalScrollback)
         XCTAssertTrue(view.isScrollEnabled)
         XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, false)
+    }
+
+    @MainActor
+    func testDirectInlineSelectionWorksInMouseReportingTUIAndRestoresScrollingOnDismiss() async throws {
+        let font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let options = TerminalOptions(termName: "xterm-256color", scrollback: 500)
+        let view = PocketshellTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 360, height: 320),
+            font: font,
+            options: options
+        )
+        view.allowMouseReporting = true
+        let delegate = RecordingTerminalViewDelegate()
+        view.terminalDelegate = delegate
+
+        let bridge = TerminalViewBridge()
+        var allowedLocations: [CGPoint] = []
+        bridge.shouldAllowInlineSelectionAt = { location, bounds in
+            allowedLocations.append(location)
+            return location.x < bounds.midX
+        }
+        bridge.attach(view)
+        view.layoutIfNeeded()
+
+        XCTAssertNotNil(view.shouldAllowInlineSelectionAt)
+        XCTAssertEqual(view.shouldAllowInlineSelectionAt?(CGPoint(x: 80, y: 40), view.bounds), true)
+        XCTAssertEqual(view.shouldAllowInlineSelectionAt?(CGPoint(x: 280, y: 40), view.bounds), false)
+        XCTAssertEqual(allowedLocations.count, 2)
+
+        // Enter mouse-reporting TUI mode (herdr / agy / tmux) with selectable text on row 0.
+        bridge.feed("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1006h")
+        bridge.feed("pocketshell-inline-token ready\r\n")
+        bridge.refreshScrollState()
+        XCTAssertEqual(bridge.scrollState.mode, .mouseWheelReporting)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
+
+        // Trigger direct inline long-press selection at row 0, left side (on `pocketshell-inline-token`).
+        view.beginInlineSelection(at: CGPoint(x: 24, y: 8))
+        XCTAssertTrue(view.hasActiveSelection)
+        XCTAssertTrue(view.isInlineSelectionActive)
+        // Mouse reporting is temporarily bypassed while selecting so remote TUI never hijacks taps.
+        XCTAssertFalse(view.allowMouseReporting)
+        // SwiftTerm's panSelectionGesture is allowed while selection is active, and scrolling pauses
+        // so dragging selection handles never fights with UIScrollView or wheel panning.
+        XCTAssertNotNil(view.activeSelectionPanGesture)
+        XCTAssertFalse(view.isScrollEnabled)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, false)
+
+        // Copying clears selection and immediately restores mouse reporting and remote wheel scroll.
+        view.copy(nil)
+        XCTAssertFalse(view.hasActiveSelection)
+        XCTAssertFalse(view.isInlineSelectionActive)
+        XCTAssertTrue(view.allowMouseReporting)
+        XCTAssertNil(view.activeSelectionPanGesture)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
+        XCTAssertTrue(view.shouldSuppressURLTapAfterSelectionDismissal)
+
+        // Re-selecting and dismissing via clearSelection() also restores remote scrolling cleanly.
+        view.beginInlineSelection(at: CGPoint(x: 24, y: 8))
+        XCTAssertTrue(view.hasActiveSelection)
+        view.clearSelection()
+        try await Task.sleep(for: .milliseconds(40))
+        XCTAssertFalse(view.hasActiveSelection)
+        XCTAssertFalse(view.isInlineSelectionActive)
+        XCTAssertTrue(view.allowMouseReporting)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
     }
     #endif
 }

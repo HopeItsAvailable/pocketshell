@@ -744,21 +744,131 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(listItem1?.isMultiLine, false)
     }
 
-    func testTerminalTextExtractorVisibleRowsRespectsScrollViewport() {
-        let allRows = (0..<10).map {
-            TerminalTextExtractor.LineRow(text: "row-\($0)", isWrapped: false)
+    // MARK: - Issue #12: Herdr Partial Right-Edge Scrollbar & Markdown List Indent Delta
+
+    func testHerdrPartialRightEdgeScrollbarAndMarkdownListIndentDeltaStitchesFullThreeLineURL() {
+        let expected = "https://github.com/HopeItsAvailable/pocketshell/blob/main/Packages/PocketshellCore/Sources/PocketshellCore/Terminal/WrappedURLDetector.swift"
+
+        // 1. Row 0 has `herdr`'s far-right `│` scrollbar thumb at col 47 while rows 1-3 have spaces
+        //    at col 47, AND row 0 is indented 5 spaces under a markdown list item while rows 1-3
+        //    continue at 2 spaces (48-col iPhone viewport).
+        let herdrListRows = [
+            TerminalRowSnapshot(
+                text: "  1. Open the wrapped URL detector source:      ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "     https://github.com/HopeItsAvailable/pocket│",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  shell/blob/main/Packages/PocketshellCore/Sour ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ces/PocketshellCore/Terminal/WrappedURLDetect ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  or.swift                                      ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        for (row, col) in [(1, 14), (2, 12), (3, 18), (4, 5)] {
+            let match = WrappedURLDetector.detectURL(in: herdrListRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping herdr list row \(row)")
+            XCTAssertEqual(match?.source, .wrappedText)
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+        // Tapping the scrollbar glyph itself must not match.
+        XCTAssertNil(WrappedURLDetector.detectURL(in: herdrListRows, tappedRow: 1, tappedColumn: 47))
+
+        // 2. Vice versa: Row 0 has space at far-right col 47, Row 1 has heavy scrollbar thumb `┃`,
+        //    Row 2 has light scrollbar `│`, Row 3 has space (matching real `herdr` thumb movement).
+        let viceVersaRows = [
+            TerminalRowSnapshot(
+                text: "     https://github.com/HopeItsAvailable/pocket ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  shell/blob/main/Packages/PocketshellCore/Sour┃",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ces/PocketshellCore/Terminal/WrappedURLDetect│",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  or.swift                                      ",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        for (row, col) in [(0, 14), (1, 12), (2, 18), (3, 5)] {
+            let match = WrappedURLDetector.detectURL(in: viceVersaRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping vice-versa row \(row)")
+            XCTAssertEqual(match?.isMultiLine, true)
         }
 
-        let scrolledUp = TerminalTextExtractor.visibleRows(from: allRows, yDisp: 2, visibleRowCount: 4)
-        XCTAssertEqual(scrolledUp.map(\.text), ["row-2", "row-3", "row-4", "row-5"])
+        // 3. Exact 3-line wrapped URL on a wider 56-col viewport with partial `│` on row 0 only.
+        let threeLineRows = [
+            TerminalRowSnapshot(
+                text: "     https://github.com/HopeItsAvailable/pocketshell/bl│",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ob/main/Packages/PocketshellCore/Sources/PocketshellC ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ore/Terminal/WrappedURLDetector.swift                 ",
+                isWrappedFromPrevious: false
+            )
+        ]
 
-        let atBottom = TerminalTextExtractor.visibleRows(from: allRows, yDisp: 6, visibleRowCount: 4)
-        XCTAssertEqual(atBottom.map(\.text), ["row-6", "row-7", "row-8", "row-9"])
+        for (row, col) in [(0, 12), (1, 16), (2, 10)] {
+            let match = WrappedURLDetector.detectURL(in: threeLineRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping 3-line row \(row)")
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+    }
 
-        let clampedHigh = TerminalTextExtractor.visibleRows(from: allRows, yDisp: 99, visibleRowCount: 4)
-        XCTAssertEqual(clampedHigh.map(\.text), ["row-6", "row-7", "row-8", "row-9"])
+    func testInteriorSplitPaneDividerStillRefusesCrossPaneSplicing() {
+        // Row 0 has an interior split-pane divider `│` with content to its right, while Row 1
+        // breaks the split boundary (e.g., full-width footer or shifted pane divider).
+        // Must strictly refuse to splice across split panes!
+        let brokenSplitRows = [
+            TerminalRowSnapshot(
+                text: "  https://github.com/HopeItsAvailable/pocket│ right-pane",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  shell/blob/main/README.md                  no-divider ",
+                isWrappedFromPrevious: false
+            )
+        ]
 
-        let shortBuffer = TerminalTextExtractor.visibleRows(from: Array(allRows.prefix(2)), yDisp: 0, visibleRowCount: 4)
-        XCTAssertEqual(shortBuffer.map(\.text), ["row-0", "row-1"])
+        let row0Match = WrappedURLDetector.detectURL(in: brokenSplitRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(row0Match?.url.absoluteString, "https://github.com/HopeItsAvailable/pocket")
+        XCTAssertEqual(row0Match?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: brokenSplitRows, tappedRow: 1, tappedColumn: 6))
+
+        // True interior split pane where right pane has only 1 non-whitespace char after `│`
+        // must NOT be mistaken for a far-right scrollbar gutter.
+        let narrowRightPaneRows = [
+            TerminalRowSnapshot(
+                text: "  https://github.com/HopeItsAvailable/pocket│ ",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  shell/blob/main/README.md                  x",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let narrowMatch = WrappedURLDetector.detectURL(in: narrowRightPaneRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(narrowMatch?.url.absoluteString, "https://github.com/HopeItsAvailable/pocket")
+        XCTAssertEqual(narrowMatch?.isMultiLine, false)
     }
 }
