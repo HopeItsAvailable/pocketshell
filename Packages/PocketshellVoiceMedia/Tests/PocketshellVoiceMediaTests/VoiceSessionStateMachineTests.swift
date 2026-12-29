@@ -1070,6 +1070,21 @@ final class VoiceSessionStateMachineTests: XCTestCase {
         clock.advance(by: 0.2)
         machine.updatePartial("check the pull request and run tests")
         XCTAssertEqual(machine.transcript, "check the pull request and run tests")
+        machine.cancel()
+
+        // 4. Post-pause minor contraction or numeric normalization on a long segment does NOT duplicate.
+        await machine.startListening()
+        machine.updatePartial("We need to check the server logs on port eighty eighty")
+        clock.advance(by: 2.0)
+        machine.updatePartial("We need to check the server logs on port 8080")
+        XCTAssertEqual(machine.transcript, "We need to check the server logs on port 8080")
+        machine.cancel()
+
+        await machine.startListening()
+        machine.updatePartial("Check the server logs please")
+        clock.advance(by: 2.0)
+        machine.updateFinal("Check the server logs")
+        XCTAssertEqual(machine.transcript, "Check the server logs")
     }
 
     func testLiveBackendMidSessionFailureAndShortenedFinalPreserveAccumulatedTranscript() async {

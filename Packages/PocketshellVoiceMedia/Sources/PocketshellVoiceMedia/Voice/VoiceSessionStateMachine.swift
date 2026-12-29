@@ -474,7 +474,7 @@ public final class VoiceSessionStateMachine {
         }
 
         // Post-pause shrinkage or non-prefix divergence on short segments ("Hello world" -> pause -> "Hello").
-        if afterPause, nextCount < prevCount, lostPrev >= 1 {
+        if afterPause, nextCount < prevCount, lostPrev >= 1, (prevCount <= 4 || retentionRatio <= 0.6) {
             return .fullReset
         }
         if afterPause, prefixLen == 0, retentionRatio <= 0.5 {
