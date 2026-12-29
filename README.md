@@ -9,16 +9,16 @@ Open-source iOS 17+ SSH terminal app built for **one-handed mobile workflows** w
   - **Apple On-Device**: Uses Apple's native `SpeechAnalyzer` on iOS 26+ with automatic `SFSpeechRecognizer` fallback on iOS 17–18, enriched with curated + user-editable developer vocabulary (`contextualStrings`).
   - **OpenAI-Compatible Whisper API**: Plug in **Groq Whisper** (`whisper-large-v3-turbo`), **OpenAI**, or any self-hosted **`faster-whisper`** server over Tailscale/LAN (API key stored securely in iOS Keychain, optional for local servers).
   - **Pause-Safe Multi-Segment Accumulation**: Pausing mid-sentence never wipes prior text; a bounded scrollable transcript pill keeps long prompts readable, you can scroll the terminal unobstructed while speaking, and optional **Auto-Send After Pause Delay** (OFF by default) supports hands-free prompting.
-- **Customizable 1-Finger Controls & Copy Screen Sheet**:
-  - **Configurable Hold-on-Screen Zones**: Choose where a 1-finger hold triggers the directional **Arrow Trackpad** (`↑ ↓ ← →`) vs the native iOS selectable **Copy Screen Sheet** (e.g., *Right Half Arrows / Left Copy*, *Left Half Arrows / Right Copy*, *Top/Bottom*, *Full Screen Arrows*, or *Off / Full Screen Copy*).
-  - **Native Copy Screen Sheet**: 1-finger selectable `UITextView` over unwrapped visible screen or recent scrollback with 1-tap **Copy Visible** and **Copy All** — works reliably even inside mouse-reporting TUIs (`tmux`, `herdr`, `agy`).
-  - **Customizable Radial `⌘` Control Dial**: Swap the customizable tile slot between **Copy Screen** (default), **Select Mode**, **Arrow Pad**, **Tmux**, and **Snippets**, alongside `Voice`, `Input` (`Image` / `Paste` / `Snippets`), `Common keys`, and synced 1-tap `Keyboard` toggle.
+- **Customizable 1-Finger Controls & Direct Inline Selection**:
+  - **Configurable Hold-on-Screen Zones**: Choose where a 1-finger hold triggers the directional **Arrow Trackpad** (`↑ ↓ ← →`) vs direct **native inline iOS text selection** at the touch point (e.g., *Right Half Arrows / Left Select*, *Left Half Arrows / Right Select*, *Top Half Arrows / Bottom Select*, *Bottom Half Arrows / Top Select*, *Full Screen Arrows*, or *Off (Full Screen Select)*).
+  - **Direct Inline Selection**: Holding 1 finger outside the Arrow Zone selects text directly on the terminal canvas with native iOS drag handles and Copy menu — no popup sheet or mode toggle required.
+  - **Customizable Radial `⌘` Control Dial**: Swap the customizable tile slot between **Tmux** (default), **Snippets**, **Paste**, and **Arrow Pad**, alongside `Voice`, `Input` (`Image` / `Paste` / `Snippets`), `Common keys`, and synced 1-tap `Keyboard` toggle.
 - **Multi-Line TUI & OSC 8 Wrapped URL Detector**:
   - Reconstructs `http://` / `https://` links wrapped across 2–4 rows — including indented lists, box-bordered panes, and wide prose-margin TUI wraps (`agy`, `herdr`, `tmux`) — while respecting split-pane borders (`│`) and always confirming in `URLConfirmationSheet` before opening Safari.
 - **1-Tap SFTP Image Upload**:
   - Select up to 10 photos from Photo Library, snap from Camera, or paste from Clipboard. Converts to EXIF-preserving upright JPEG (stripping GPS/IPTC), streams over active SFTP with live progress, applies optional Windows-to-WSL2 path rewrites, POSIX-escapes all paths, and injects them directly into the initiating tab's PTY.
 - **Multi-Session Tabs, Keychain Ed25519 & TOFU Security**:
-  - Concurrent SSH tabs with unread output dots, foreground auto-reconnect, on-device Ed25519 key generation with 1-tap OpenSSH public key copy, PEM/OpenSSH key import, password auth, Trust-On-First-Use (TOFU) `known_hosts` verification, and LiveContainer-compatible `kSecClassGenericPassword` Keychain storage (no custom entitlements required).
+  - Concurrent SSH tabs with unread output dots, foreground auto-reconnect with `Network.framework` VPN-on-Demand wake pre-flight, on-device Ed25519 key generation with 1-tap OpenSSH public key copy, PEM/OpenSSH key import, password auth, Trust-On-First-Use (TOFU) `known_hosts` verification, and LiveContainer-compatible `kSecClassGenericPassword` Keychain storage (no custom entitlements required).
 
 ## System Architecture
 
@@ -29,7 +29,7 @@ flowchart TD
     App["App/ (Composition Root)\nPocketshellWorkspaceStore · AppShellView · Adapters"]
 
     Core["Packages/PocketshellCore\nCitadelSSHClient · KeychainHostStore · KnownHostsStore\nSwiftTermHostView · TerminalScrollEngine · WrappedURLDetector"]
-    UI["Packages/PocketshellUI\nObsidianTheme · HostsListView · HostEditorView · SettingsView\nTerminalWorkspaceView · CommandDial · HoldArrowTrackpad · CopySheet"]
+    UI["Packages/PocketshellUI\nObsidianTheme · HostsListView · HostEditorView · SettingsView\nTerminalWorkspaceView · CommandDial · HoldArrowTrackpad"]
     VoiceMedia["Packages/PocketshellVoiceMedia\nVoiceSessionStateMachine · AppleSpeechVoiceEngine · WhisperAPIVoiceEngine\nVoiceCapsuleView · EXIFPreservingJPEGConverter · MediaUploadCoordinator"]
 
     App --> Core
@@ -49,9 +49,8 @@ flowchart TD
     end
 
     subgraph GesturePipeline["1-Finger Gesture Routing"]
-        Zones["HoldArrowTrackpadOverlay\nConfigurable Arrow Zone vs Copy Zone"]
+        Zones["HoldArrowTrackpadOverlay\nConfigurable Arrow Zone vs Inline Selection"]
         Dial["Radial CommandDial\nCustomizable Tile Slot"]
-        CopySheet["TerminalCopySheetView\nNative Selectable UITextView"]
     end
 
     Core --> SSH
@@ -62,14 +61,13 @@ flowchart TD
     Router --> Whisper
     UI --> Zones
     UI --> Dial
-    UI --> CopySheet
 ```
 
 ### Repository Layout
 
 - `App/` — SwiftUI app composition root (`PocketshellApp`, `AppShellView`, `PocketshellWorkspaceStore`, adapters, `Info.plist`, and bundled `Resources/Fonts/JetBrainsMonoNerdFontMono-Regular.ttf`).
 - `Packages/PocketshellCore/` — SSH/SFTP (`Citadel`), Keychain host/secret store, TOFU `known_hosts`, `SwiftTerm` host & text extractor, scroll engine, and wrapped URL detector + `PocketshellCoreTests`.
-- `Packages/PocketshellUI/` — Obsidian/mint SwiftUI screens, Radial `CommandDial`, configurable `HoldArrowTrackpadOverlay`, `TerminalCopySheetView`, `ExtraKeysDrawerView`, and `SettingsView` + `PocketshellUITests`.
+- `Packages/PocketshellUI/` — Obsidian/mint SwiftUI screens, Radial `CommandDial`, configurable `HoldArrowTrackpadOverlay`, `ExtraKeysDrawerView`, and `SettingsView` + `PocketshellUITests`.
 - `Packages/PocketshellVoiceMedia/` — Pause-safe `VoiceSessionStateMachine`, `AppleSpeechVoiceEngine` (`SpeechAnalyzer` / `SFSpeechRecognizer`), `WhisperAPIVoiceEngine`, `RoutingSpeechBackend`, `VoiceCapsuleView`, EXIF-preserving JPEG converter, and SFTP `MediaUploadCoordinator` + `PocketshellVoiceMediaTests`.
 - `Tests/PocketshellAppTests/` — App-level iOS Simulator integration tests verifying adapters, multi-tab routing, voice-to-PTY injection, SFTP upload + path rewrite, keyboard sync, bundled Nerd Font loading, and generic presets.
 - `Licenses/` — Third-party font license (`JetBrainsMonoNerdFont-OFL.txt`).

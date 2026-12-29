@@ -142,7 +142,7 @@ public struct SettingsView: View {
         }
     }
 
-    // MARK: - Hold-Screen Arrow Trackpad & Copy Zones Section
+    // MARK: - Hold-on-Screen Zones & Arrows Section
 
     private var trackpadSection: some View {
         let holdBinding = Binding<Double>(
