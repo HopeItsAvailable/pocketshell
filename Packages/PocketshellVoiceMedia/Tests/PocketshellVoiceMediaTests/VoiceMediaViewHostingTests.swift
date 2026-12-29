@@ -178,12 +178,13 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         XCTAssertLessThanOrEqual(idleHeight, 1)
         XCTAssertTrue(capsuleView.accessibilityDescriptors.isEmpty)
 
-        // Start listening without transcript: capsule mounts, commit buttons disabled, cancel enabled.
+        // Start listening without transcript: compact mini-bar mounts (<= 56pt), commit buttons disabled.
         await stateMachine.startListening()
         stateMachine.updateAudioLevel(0.65)
 
-        let listeningHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > 50 })
-        XCTAssertGreaterThan(listeningHeight, 50)
+        let listeningHeight = try XCTUnwrap(harness.waitUntilHeight { $0 >= 36 && $0 <= 56 })
+        XCTAssertGreaterThanOrEqual(listeningHeight, 36)
+        XCTAssertLessThanOrEqual(listeningHeight, 56)
         XCTAssertEqual(capsuleView.statusText, "Speak now")
         XCTAssertNil(capsuleView.transcriptPillText)
 
@@ -201,20 +202,25 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         XCTAssertEqual(disabledInsertEnter.label, "Insert transcript and press Enter")
         XCTAssertFalse(disabledInsertEnter.isEnabled)
         XCTAssertNil(listeningDescriptors.first { $0.identifier == "voice.capsule.transcriptPill" })
+        XCTAssertNil(listeningDescriptors.first { $0.identifier == "voice.capsule.toggleExpand" })
 
         let listeningImage = try XCTUnwrap(harness.renderCGImage())
         XCTAssertTrue(imageContainsAccent(listeningImage, match: Self.isCoralAccent))
 
-        // Populate partial transcript -> floating preview pill expands hosted layout and enables commits.
+        // Populate partial transcript -> compact preview strip appears inside the unified mini-card.
         stateMachine.updatePartial("git status")
 
-        let withPillHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > listeningHeight + 20 })
-        XCTAssertGreaterThan(withPillHeight, listeningHeight + 20)
+        let withPillHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > listeningHeight + 16 })
+        XCTAssertGreaterThan(withPillHeight, listeningHeight + 16)
+        XCTAssertLessThanOrEqual(withPillHeight, 95)
 
         let activeDescriptors = capsuleView.accessibilityDescriptors
         let transcriptPill = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.transcriptPill" })
         XCTAssertEqual(transcriptPill.label, "Live voice transcript")
         XCTAssertEqual(transcriptPill.value, "git status")
+        let expandDescriptor = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.toggleExpand" })
+        XCTAssertEqual(expandDescriptor.label, "Expand live transcript")
+        XCTAssertTrue(expandDescriptor.isEnabled)
 
         let enabledInsertOnly = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.insertOnly" })
         let enabledInsertEnter = try XCTUnwrap(activeDescriptors.first { $0.identifier == "voice.capsule.insertAndEnter" })
@@ -234,7 +240,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         // Start again and trigger mint ↵ insert+Enter action.
         await stateMachine.startListening()
         stateMachine.updatePartial("ls -la")
-        XCTAssertNotNil(harness.waitUntilHeight { $0 > 50 })
+        XCTAssertNotNil(harness.waitUntilHeight { $0 >= 60 })
 
         XCTAssertEqual(capsuleView.performInsertAndEnter(), VoiceCommitEvent(text: "ls -la", sendEnter: true))
         XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
@@ -246,13 +252,58 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         let countBeforeCancel = committed.count
         await stateMachine.startListening()
         stateMachine.updatePartial("rm -rf /tmp/oops")
-        XCTAssertNotNil(harness.waitUntilHeight { $0 > 50 })
+        XCTAssertNotNil(harness.waitUntilHeight { $0 >= 60 })
 
         capsuleView.performCancel()
         XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
         XCTAssertEqual(committed.count, countBeforeCancel)
         XCTAssertEqual(stateMachine.state, .idle)
         XCTAssertEqual(stateMachine.transcript, "")
+    }
+
+    func testVoiceCapsuleMiniPopupStaysCompactForLongTranscriptAndSupportsExpandCollapse() async throws {
+        let stateMachine = VoiceSessionStateMachine(haptics: NoOpVoiceHaptics())
+        let capsuleView = VoiceCapsuleView(stateMachine: stateMachine)
+        let harness = HostedViewHarness(
+            rootView: capsuleView,
+            size: CGSize(width: 390, height: 320)
+        )
+        defer { harness.tearDown() }
+
+        await stateMachine.startListening()
+
+        let longTranscript = Array(
+            repeating: "Inspect the server error logs and verify that the background worker restarted cleanly.",
+            count: 6
+        ).joined(separator: " ")
+        stateMachine.updatePartial(longTranscript)
+
+        // Default compact mini pop-up caps transcript height (~2 lines) so total height stays <= 110pt
+        // even for a 6-sentence dictation, leaving the terminal underneath easy to read and scroll.
+        let compactHeight = try XCTUnwrap(harness.waitUntilHeight { $0 >= 68 && $0 <= 110 })
+        XCTAssertLessThanOrEqual(compactHeight, 110)
+        XCTAssertFalse(capsuleView.isExpanded)
+        XCTAssertEqual(capsuleView.toggleExpandAccessibilityLabel, "Expand live transcript")
+
+        // Tapping the expand chevron opens the full scrollable transcript inspector.
+        capsuleView.performToggleExpanded()
+        XCTAssertTrue(capsuleView.isExpanded)
+        XCTAssertEqual(capsuleView.toggleExpandAccessibilityLabel, "Collapse live transcript")
+        let expandedHeight = try XCTUnwrap(harness.waitUntilHeight { $0 > compactHeight + 40 })
+        XCTAssertGreaterThan(expandedHeight, compactHeight + 40)
+
+        // Tapping again collapses smoothly back to the compact mini footprint.
+        capsuleView.performToggleExpanded()
+        XCTAssertFalse(capsuleView.isExpanded)
+        let recollapsedHeight = try XCTUnwrap(harness.waitUntilHeight { $0 <= 110 })
+        XCTAssertLessThanOrEqual(recollapsedHeight, 110)
+
+        // Expanding and committing resets expansion state for the next session.
+        capsuleView.performToggleExpanded()
+        XCTAssertTrue(stateMachine.isTranscriptExpanded)
+        _ = capsuleView.performInsertOnly()
+        XCTAssertFalse(stateMachine.isTranscriptExpanded)
+        XCTAssertNotNil(harness.waitUntilHeight { $0 <= 1 })
     }
 
     func testVoiceCapsuleViewSurfacesAndDismissesErrorBanner() async throws {

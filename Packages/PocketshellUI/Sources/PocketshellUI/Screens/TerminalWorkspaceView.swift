@@ -171,8 +171,8 @@ public struct TerminalWorkspaceView<
             .overlay(alignment: .bottom) {
                 if isVoiceOverlayPresented {
                     voiceOverlay()
-                        .padding(.horizontal, 12)
-                        .padding(.bottom, 16)
+                        .padding(.horizontal, 6)
+                        .padding(.bottom, 8)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }

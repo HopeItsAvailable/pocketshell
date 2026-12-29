@@ -31,6 +31,7 @@ public final class VoiceSessionStateMachine {
     }
     public private(set) var isPushToTalkActive: Bool = false
     public private(set) var lastCommittedEvent: VoiceCommitEvent?
+    public var isTranscriptExpanded: Bool = false
 
     /// Invoked whenever a non-empty transcript is committed via `✓`, `↵`, Auto-Enter push-to-talk,
     /// or Auto-Send after pause delay.
@@ -46,6 +47,8 @@ public final class VoiceSessionStateMachine {
     private let backend: (any SpeechRecognitionBackendProtocol)?
     private let haptics: any VoiceHapticsProtocol
     private let levelHistoryCount: Int
+    private let pauseResetThresholdSeconds: TimeInterval
+    private let now: @Sendable () -> Date
     private var sessionGeneration: UInt64 = 0
     private var backendTask: Task<Void, Never>?
     private var autoSendTask: Task<Void, Never>?
@@ -54,6 +57,10 @@ public final class VoiceSessionStateMachine {
     /// and resume cycles until explicitly cancelled (`✕`) or committed (`✓` / `↵`).
     private var committedSegments: [String] = []
     private var currentSegment: String = ""
+    private var lastTranscriptUpdateTime: Date?
+    private var lastRawIncomingText: String?
+    private var lastAutoCommittedByEmptyPartial: Bool = false
+    private var strippedPrefixAnchorWords: [String] = []
 
     /// Deferred commit intent used by batch backends (e.g. Whisper API) when the user taps `✓` or `↵`
     /// while audio capture is still active.
@@ -91,6 +98,8 @@ public final class VoiceSessionStateMachine {
         autoSendAfterPauseEnabled: Bool = false,
         autoSendPauseDelaySeconds: Double = 2.5,
         levelHistoryCount: Int = 9,
+        pauseResetThresholdSeconds: TimeInterval = 1.5,
+        now: @escaping @Sendable () -> Date = Date.init,
         onCommit: ((VoiceCommitEvent) -> Void)? = nil
     ) {
         let safeCount = max(1, levelHistoryCount)
@@ -100,6 +109,8 @@ public final class VoiceSessionStateMachine {
         self.autoSendAfterPauseEnabled = autoSendAfterPauseEnabled
         self.autoSendPauseDelaySeconds = Self.clampAutoSendDelay(autoSendPauseDelaySeconds)
         self.levelHistoryCount = safeCount
+        self.pauseResetThresholdSeconds = max(0.1, pauseResetThresholdSeconds)
+        self.now = now
         self.audioLevels = Array(repeating: 0, count: safeCount)
         self.onCommit = onCommit
     }
@@ -116,6 +127,7 @@ public final class VoiceSessionStateMachine {
 
         cancelAutoSendTimer()
         commitCurrentSegmentIfNonEmpty()
+        resetSegmentTrackingState()
         resetAudioLevels()
         isPushToTalkActive = false
         haptics.playStop()
@@ -148,6 +160,7 @@ public final class VoiceSessionStateMachine {
     public func resumeListening() async {
         guard state == .paused || state == .finalizing else { return }
         commitCurrentSegmentIfNonEmpty()
+        resetSegmentTrackingState()
         await startRecognitionSession(pushToTalk: false, preserveTranscript: true)
     }
 
@@ -306,44 +319,169 @@ public final class VoiceSessionStateMachine {
         }
     }
 
+    /// Classification of an incoming partial or final transcription update relative to the active
+    /// `currentSegment`, ensuring previously dictated words are never overwritten after a pause.
+    internal enum SegmentTransition: Equatable, Sendable {
+        /// Normal incremental growth or minor live self-correction; safe to replace `currentSegment`.
+        case replace
+        /// Recognizer reset to a fresh utterance; commit `currentSegment` and start anew with `incoming`.
+        case fullReset
+        /// Recognizer retained a long leading clause (`sharedWordCount` words) while dropping a large
+        /// tail and replacing it with new words; commit `currentSegment` and track only the new suffix.
+        case prefixPreservingReset(sharedWordCount: Int)
+        /// Transient pure prefix truncation with no new diverging words; keep `currentSegment` intact.
+        case ignoreTruncation
+    }
+
     /// Pure heuristic detecting when Apple `SFSpeechRecognizer` reset its hypothesis after a pause
-    /// and started emitting a fresh unrelated utterance rather than refining the previous phrase.
+    /// and started emitting a fresh utterance (or wiped a long tail) rather than refining `previous`.
     public nonisolated static func isSegmentReset(previous: String, incoming: String) -> Bool {
+        isSegmentReset(previous: previous, incoming: incoming, afterPause: false)
+    }
+
+    /// Pause-aware variant of `isSegmentReset(previous:incoming:)`.
+    internal nonisolated static func isSegmentReset(
+        previous: String,
+        incoming: String,
+        afterPause: Bool
+    ) -> Bool {
+        switch classifyTransition(previous: previous, incoming: incoming, afterPause: afterPause) {
+        case .fullReset, .prefixPreservingReset:
+            return true
+        case .replace, .ignoreTruncation:
+            return false
+        }
+    }
+
+    /// Classifies how an incoming transcription hypothesis relates to `previous`, measuring ordered
+    /// retention (recall) of `previous` words in `incoming` rather than precision of `incoming` in
+    /// `previous`, so short post-pause starts using common words ("And", "We", "The", "So we") never
+    /// overwrite multi-line prior speech.
+    internal nonisolated static func classifyTransition(
+        previous: String,
+        incoming: String,
+        afterPause: Bool
+    ) -> SegmentTransition {
         let prevWords = normalizedWords(in: previous)
         let nextWords = normalizedWords(in: incoming)
 
-        guard prevWords.count >= 2, !nextWords.isEmpty else {
-            return false
+        guard !prevWords.isEmpty, !nextWords.isEmpty else {
+            return .replace
         }
 
-        // Direct first-word or leading-prefix continuation is a normal refinement.
-        if prevWords[0] == nextWords[0] {
-            return false
+        let prevCount = prevWords.count
+        let nextCount = nextWords.count
+
+        // Compound word merge/split equality ("my sql" <-> "mysql", "her der" <-> "herdr").
+        let prevJoined = prevWords.joined()
+        let nextJoined = nextWords.joined()
+        if prevJoined == nextJoined {
+            return .replace
         }
-        let prevFirst = prevWords[0]
-        let nextFirst = nextWords[0]
-        if prevFirst.count >= 3 && nextFirst.hasPrefix(String(prevFirst.prefix(3))) {
-            return false
-        }
-        if nextFirst.count >= 3 && prevFirst.hasPrefix(String(nextFirst.prefix(3))) {
-            return false
+        if !afterPause, prevCount <= 2, nextCount <= 2,
+           prevJoined.count >= 4, nextJoined.count >= 4,
+           prevJoined.prefix(2) == nextJoined.prefix(2),
+           editDistanceAtMost(prevJoined, nextJoined, limit: 2) {
+            return .replace
         }
 
-        // If any of the first 2 words of `incoming` appear in the first 3 words of `previous`,
-        // the recognizer likely revised an early word rather than resetting.
-        let prevHead = Set(prevWords.prefix(3))
-        if nextWords.prefix(2).contains(where: { prevHead.contains($0) }) {
-            return false
+        // Single-word previous: allow live phonetic correction without pause, but preserve after a pause.
+        if prevCount == 1 {
+            let p0 = prevWords[0]
+            let n0 = nextWords[0]
+            if p0 == n0 || n0.hasPrefix(p0) || p0.hasPrefix(n0) {
+                return .replace
+            }
+            return afterPause ? .fullReset : .replace
         }
 
-        // Significant overall word overlap also indicates revision rather than a brand-new segment.
-        let prevSet = Set(prevWords)
-        let overlapCount = nextWords.filter { prevSet.contains($0) }.count
-        if Double(overlapCount) / Double(nextWords.count) >= 0.4 {
-            return false
+        // Compute leading common prefix (including mid-word growth on the final word of `previous`).
+        let minCount = min(prevCount, nextCount)
+        var prefixLen = 0
+        while prefixLen < minCount, prevWords[prefixLen] == nextWords[prefixLen] {
+            prefixLen += 1
+        }
+        if prefixLen == prevCount - 1, prefixLen < nextCount {
+            let lastPrev = prevWords[prefixLen]
+            let currNext = nextWords[prefixLen]
+            if lastPrev.count >= 2, currNext.hasPrefix(lastPrev) {
+                prefixLen += 1
+            }
+        }
+        if prefixLen == prevCount {
+            return .replace
         }
 
-        return true
+        // Compute trailing common suffix outside the matched prefix.
+        var prevRemEnd = prevCount
+        var nextRemEnd = nextCount
+        var suffixLen = 0
+        while prevRemEnd > prefixLen, nextRemEnd > prefixLen,
+              prevWords[prevRemEnd - 1] == nextWords[nextRemEnd - 1] {
+            prevRemEnd -= 1
+            nextRemEnd -= 1
+            suffixLen += 1
+        }
+
+        // Ordered LCS retention of the remaining middle slice.
+        let prevMid = Array(prevWords[prefixLen..<prevRemEnd])
+        let nextMid = Array(nextWords[prefixLen..<nextRemEnd])
+        let midLCS = longestCommonSubsequenceLength(prevMid, nextMid)
+
+        let retainedPrev = prefixLen + suffixLen + midLCS
+        let lostPrev = prevCount - retainedPrev
+        let retentionRatio = Double(retainedPrev) / Double(prevCount)
+
+        // Allow live numeric/currency/date normalization ("twenty five hundred dollars" -> "$2500",
+        // "in two thousand twenty six" -> "in 2026") when not separated by a pause.
+        if !afterPause,
+           incoming.contains(where: \.isNumber),
+           prevCount <= 6,
+           lostPrev <= 4,
+           prevMid.contains(where: { spokenNumberWords.contains($0) }),
+           (prefixLen >= 1 || suffixLen >= 1 || prevCount <= 4) {
+            return .replace
+        }
+
+        // Prefix-preserving tail wipe or transient pure prefix truncation:
+        // recognizer kept >= 4 leading words of `previous`, dropped >= 4 words after them.
+        if prefixLen >= 4, lostPrev >= 4 {
+            if nextCount > prefixLen {
+                return .prefixPreservingReset(sharedWordCount: prefixLen)
+            }
+            return .ignoreTruncation
+        }
+
+        // Zero words of `previous` survived in `incoming`.
+        if retainedPrev == 0 {
+            return .fullReset
+        }
+
+        // Substantial word loss relative to `previous` (catches 1–4 word post-pause resets even when
+        // every incoming word happens to be a common word already present in `previous`).
+        if lostPrev >= 3, retentionRatio < 0.6 {
+            return .fullReset
+        }
+
+        // Large absolute drop on a long segment without a matching prefix.
+        if lostPrev >= 5, prefixLen < 4, retentionRatio < 0.75 {
+            return .fullReset
+        }
+
+        // Drastic collapse of a 3-word phrase down to 1 non-numeric word ("Check the logs" -> "Check").
+        if prevCount == 3, nextCount == 1, lostPrev >= 2 {
+            return .fullReset
+        }
+
+        // Post-pause shrinkage or non-prefix divergence on short segments ("Hello world" -> pause -> "Hello").
+        if afterPause, nextCount < prevCount, lostPrev >= 1, (prevCount <= 4 || retentionRatio <= 0.6) {
+            return .fullReset
+        }
+        if afterPause, prefixLen == 0, retentionRatio <= 0.5 {
+            return .fullReset
+        }
+
+        return .replace
     }
 
     // MARK: - Private
@@ -363,6 +501,7 @@ public final class VoiceSessionStateMachine {
             clearAccumulatedTranscript()
         } else {
             currentSegment = ""
+            resetSegmentTrackingState()
             rebuildTranscript()
         }
         pendingCommitAfterTranscription = nil
@@ -532,6 +671,9 @@ public final class VoiceSessionStateMachine {
             if Self.isNonEmptyTranscript(currentSegment) {
                 // Recognizer emitted an empty reset partial after a pause: preserve prior segment!
                 commitCurrentSegmentIfNonEmpty()
+                lastAutoCommittedByEmptyPartial = true
+                strippedPrefixAnchorWords = []
+                lastRawIncomingText = nil
                 rebuildTranscript()
                 return
             }
@@ -542,12 +684,92 @@ public final class VoiceSessionStateMachine {
             return
         }
 
-        let oldTrimmed = currentSegment.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !oldTrimmed.isEmpty && Self.isSegmentReset(previous: oldTrimmed, incoming: newTrimmed) {
-            committedSegments.append(oldTrimmed)
-            currentSegment = newTrimmed
+        let currentTime = now()
+        let isDuplicateCallback = (lastRawIncomingText == newTrimmed)
+        let afterPause: Bool
+        if let lastTime = lastTranscriptUpdateTime,
+           currentTime.timeIntervalSince(lastTime) >= pauseResetThresholdSeconds {
+            afterPause = true
         } else {
-            currentSegment = committedSegments.isEmpty ? text : newTrimmed
+            afterPause = false
+        }
+        if !isDuplicateCallback {
+            lastRawIncomingText = newTrimmed
+            lastTranscriptUpdateTime = currentTime
+        }
+
+        // If a transient empty partial just auto-committed `committedSegments.last` and the recognizer
+        // actually continued the exact same hypothesis, reclaim that segment instead of duplicating it.
+        if currentSegment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           lastAutoCommittedByEmptyPartial,
+           let lastCommitted = committedSegments.last {
+            lastAutoCommittedByEmptyPartial = false
+            let lastWords = Self.normalizedWords(in: lastCommitted)
+            let nextWords = Self.normalizedWords(in: newTrimmed)
+            if lastWords.count >= 2,
+               nextWords.count >= lastWords.count,
+               Array(nextWords.prefix(lastWords.count)) == lastWords {
+                committedSegments.removeLast()
+                currentSegment = committedSegments.isEmpty ? text : newTrimmed
+                rebuildTranscript()
+                rescheduleAutoSendTimerIfNeeded()
+                return
+            }
+        } else {
+            lastAutoCommittedByEmptyPartial = false
+        }
+
+        // If a prior prefix-preserving tail wipe anchored a shared prefix, strip it while the
+        // recognizer continues emitting partials that carry that same leading prefix.
+        var effectiveIncoming = newTrimmed
+        var preserveRawFormatting = committedSegments.isEmpty
+        if !strippedPrefixAnchorWords.isEmpty {
+            let incomingWords = Self.normalizedWords(in: newTrimmed)
+            if incomingWords.count >= strippedPrefixAnchorWords.count,
+               Array(incomingWords.prefix(strippedPrefixAnchorWords.count)) == strippedPrefixAnchorWords {
+                let stripped = Self.droppingLeadingNormalizedWords(
+                    strippedPrefixAnchorWords.count,
+                    from: newTrimmed
+                )
+                if stripped.isEmpty {
+                    // Pure anchor prefix with no new tail yet; keep currentSegment intact.
+                    return
+                }
+                effectiveIncoming = stripped
+                preserveRawFormatting = false
+            } else {
+                strippedPrefixAnchorWords = []
+            }
+        }
+
+        let oldTrimmed = currentSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !oldTrimmed.isEmpty {
+            let transition = Self.classifyTransition(
+                previous: oldTrimmed,
+                incoming: effectiveIncoming,
+                afterPause: afterPause
+            )
+            switch transition {
+            case .fullReset:
+                committedSegments.append(oldTrimmed)
+                strippedPrefixAnchorWords = []
+                currentSegment = effectiveIncoming
+            case let .prefixPreservingReset(sharedWordCount):
+                committedSegments.append(oldTrimmed)
+                let oldWords = Self.normalizedWords(in: oldTrimmed)
+                strippedPrefixAnchorWords.append(contentsOf: oldWords.prefix(sharedWordCount))
+                let divergingSuffix = Self.droppingLeadingNormalizedWords(
+                    sharedWordCount,
+                    from: effectiveIncoming
+                )
+                currentSegment = divergingSuffix.isEmpty ? effectiveIncoming : divergingSuffix
+            case .ignoreTruncation:
+                return
+            case .replace:
+                currentSegment = preserveRawFormatting ? text : effectiveIncoming
+            }
+        } else {
+            currentSegment = preserveRawFormatting ? text : effectiveIncoming
         }
 
         rebuildTranscript()
@@ -562,16 +784,109 @@ public final class VoiceSessionStateMachine {
                 commitCurrentSegmentIfNonEmpty()
                 rebuildTranscript()
             }
+            resetSegmentTrackingState()
             return
         }
 
-        let oldTrimmed = currentSegment.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !oldTrimmed.isEmpty && Self.isSegmentReset(previous: oldTrimmed, incoming: newTrimmed) {
-            committedSegments.append(oldTrimmed)
-            committedSegments.append(newTrimmed)
-            currentSegment = ""
+        let currentTime = now()
+        let afterPause: Bool
+        if let lastTime = lastTranscriptUpdateTime,
+           currentTime.timeIntervalSince(lastTime) >= pauseResetThresholdSeconds {
+            afterPause = true
         } else {
-            committedSegments.append(newTrimmed)
+            afterPause = false
+        }
+        lastRawIncomingText = newTrimmed
+        lastTranscriptUpdateTime = currentTime
+
+        // Deduplicate if a transient empty partial already committed the exact prefix right before final.
+        if currentSegment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+           lastAutoCommittedByEmptyPartial,
+           let lastCommitted = committedSegments.last {
+            lastAutoCommittedByEmptyPartial = false
+            let lastWords = Self.normalizedWords(in: lastCommitted)
+            let nextWords = Self.normalizedWords(in: newTrimmed)
+            if lastWords.count >= 2,
+               nextWords.count >= lastWords.count,
+               Array(nextWords.prefix(lastWords.count)) == lastWords {
+                committedSegments[committedSegments.count - 1] = newTrimmed
+                strippedPrefixAnchorWords = []
+                rebuildTranscript()
+                rescheduleAutoSendTimerIfNeeded()
+                return
+            }
+        } else {
+            lastAutoCommittedByEmptyPartial = false
+        }
+
+        var effectiveFinal = newTrimmed
+        if !strippedPrefixAnchorWords.isEmpty {
+            let finalWords = Self.normalizedWords(in: newTrimmed)
+            if finalWords.count >= strippedPrefixAnchorWords.count,
+               Array(finalWords.prefix(strippedPrefixAnchorWords.count)) == strippedPrefixAnchorWords {
+                let stripped = Self.droppingLeadingNormalizedWords(
+                    strippedPrefixAnchorWords.count,
+                    from: newTrimmed
+                )
+                if stripped.isEmpty {
+                    strippedPrefixAnchorWords = []
+                    commitCurrentSegmentIfNonEmpty()
+                    rebuildTranscript()
+                    rescheduleAutoSendTimerIfNeeded()
+                    return
+                }
+                effectiveFinal = stripped
+            }
+            strippedPrefixAnchorWords = []
+        }
+
+        let oldTrimmed = currentSegment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !oldTrimmed.isEmpty {
+            let oldWords = Self.normalizedWords(in: oldTrimmed)
+            let finalWords = Self.normalizedWords(in: effectiveFinal)
+
+            // If `isFinal` finalizes a leading prefix of `currentSegment` (e.g. SpeechTranscriber
+            // finalizing sentence 1 while sentence 2 is already volatile, or a truncated final),
+            // commit the finalized prefix and retain the remaining suffix in `currentSegment`.
+            if !finalWords.isEmpty,
+               oldWords.count - finalWords.count >= 2,
+               Array(oldWords.prefix(finalWords.count)) == finalWords {
+                committedSegments.append(effectiveFinal)
+                currentSegment = Self.droppingLeadingNormalizedWords(finalWords.count, from: oldTrimmed)
+                rebuildTranscript()
+                rescheduleAutoSendTimerIfNeeded()
+                return
+            }
+
+            let transition = Self.classifyTransition(
+                previous: oldTrimmed,
+                incoming: effectiveFinal,
+                afterPause: afterPause
+            )
+            switch transition {
+            case .fullReset:
+                committedSegments.append(oldTrimmed)
+                committedSegments.append(effectiveFinal)
+                currentSegment = ""
+            case let .prefixPreservingReset(sharedWordCount):
+                committedSegments.append(oldTrimmed)
+                let divergingSuffix = Self.droppingLeadingNormalizedWords(
+                    sharedWordCount,
+                    from: effectiveFinal
+                )
+                if !divergingSuffix.isEmpty {
+                    committedSegments.append(divergingSuffix)
+                }
+                currentSegment = ""
+            case .ignoreTruncation:
+                committedSegments.append(oldTrimmed)
+                currentSegment = ""
+            case .replace:
+                committedSegments.append(effectiveFinal)
+                currentSegment = ""
+            }
+        } else {
+            committedSegments.append(effectiveFinal)
             currentSegment = ""
         }
 
@@ -587,10 +902,19 @@ public final class VoiceSessionStateMachine {
         currentSegment = ""
     }
 
+    private func resetSegmentTrackingState() {
+        lastTranscriptUpdateTime = nil
+        lastRawIncomingText = nil
+        lastAutoCommittedByEmptyPartial = false
+        strippedPrefixAnchorWords = []
+    }
+
     private func clearAccumulatedTranscript() {
         committedSegments.removeAll()
         currentSegment = ""
         transcript = ""
+        isTranscriptExpanded = false
+        resetSegmentTrackingState()
     }
 
     private func rebuildTranscript() {
@@ -693,17 +1017,31 @@ public final class VoiceSessionStateMachine {
         case let .failed(voiceError):
             cancelAutoSendTimer()
             sessionGeneration &+= 1
-            clearAccumulatedTranscript()
             pendingCommitAfterTranscription = nil
             pauseAfterTranscription = false
             isPushToTalkActive = false
             resetAudioLevels()
+
+            // If a live streaming recognizer (Apple Speech) encounters a mid-session silence timeout
+            // or interruption AFTER the user has already dictated text, preserve all accumulated words
+            // in `.paused` so the user can send or resume instead of losing their dictation.
+            if supportsLivePartialTranscripts && hasCommittableTranscript {
+                commitCurrentSegmentIfNonEmpty()
+                resetSegmentTrackingState()
+                rebuildTranscript()
+                state = .paused
+                haptics.playStop()
+                return
+            }
+
+            clearAccumulatedTranscript()
             state = .error(voiceError)
             haptics.playError()
         case .ended:
             cancelAutoSendTimer()
             sessionGeneration &+= 1
             commitCurrentSegmentIfNonEmpty()
+            resetSegmentTrackingState()
             rebuildTranscript()
 
             if let pendingSendEnter = pendingCommitAfterTranscription {
@@ -748,11 +1086,139 @@ public final class VoiceSessionStateMachine {
         !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    private nonisolated static let spokenNumberWords: Set<String> = [
+        "zero", "oh", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine",
+        "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen",
+        "eighteen", "nineteen", "twenty", "thirty", "forty", "fifty", "sixty", "seventy",
+        "eighty", "ninety", "hundred", "thousand", "million", "billion", "first", "second",
+        "third", "fourth", "fifth", "point", "dot", "percent", "dollar", "dollars", "cent",
+        "cents", "am", "pm", "clock", "a", "an", "and"
+    ]
+
     private nonisolated static func normalizedWords(in text: String) -> [String] {
         text
             .lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
             .filter { !$0.isEmpty }
+    }
+
+    private nonisolated static func longestCommonSubsequenceLength(
+        _ lhs: [String],
+        _ rhs: [String]
+    ) -> Int {
+        guard !lhs.isEmpty, !rhs.isEmpty else { return 0 }
+
+        // Guard against pathological O(N*M) inputs while preserving an upper bound on retention.
+        if lhs.count * rhs.count > 25_000 {
+            var counts: [String: Int] = [:]
+            counts.reserveCapacity(lhs.count)
+            for word in lhs {
+                counts[word, default: 0] += 1
+            }
+            var matched = 0
+            for word in rhs {
+                if let remaining = counts[word], remaining > 0 {
+                    counts[word] = remaining - 1
+                    matched += 1
+                }
+            }
+            return matched
+        }
+
+        var previousRow = Array(repeating: 0, count: rhs.count + 1)
+        var currentRow = Array(repeating: 0, count: rhs.count + 1)
+        for lhsWord in lhs {
+            currentRow[0] = 0
+            for j in 0..<rhs.count {
+                if lhsWord == rhs[j] {
+                    currentRow[j + 1] = previousRow[j] + 1
+                } else {
+                    currentRow[j + 1] = max(previousRow[j + 1], currentRow[j])
+                }
+            }
+            swap(&previousRow, &currentRow)
+        }
+        return previousRow[rhs.count]
+    }
+
+    private nonisolated static func editDistanceAtMost(
+        _ lhs: String,
+        _ rhs: String,
+        limit: Int
+    ) -> Bool {
+        let a = Array(lhs)
+        let b = Array(rhs)
+        if a.isEmpty { return b.count <= limit }
+        if b.isEmpty { return a.count <= limit }
+        if abs(a.count - b.count) > limit {
+            return false
+        }
+        var previous = Array(0...b.count)
+        var current = Array(repeating: 0, count: b.count + 1)
+        for i in 1...a.count {
+            current[0] = i
+            var rowMin = i
+            for j in 1...b.count {
+                let cost = a[i - 1] == b[j - 1] ? 0 : 1
+                let value = min(
+                    previous[j] + 1,
+                    min(current[j - 1] + 1, previous[j - 1] + cost)
+                )
+                current[j] = value
+                if value < rowMin {
+                    rowMin = value
+                }
+            }
+            if rowMin > limit {
+                return false
+            }
+            swap(&previous, &current)
+        }
+        return previous[b.count] <= limit
+    }
+
+    private nonisolated static func droppingLeadingNormalizedWords(
+        _ wordCount: Int,
+        from text: String
+    ) -> String {
+        guard wordCount > 0 else {
+            return text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        let scalars = text.unicodeScalars
+        let alphanumerics = CharacterSet.alphanumerics
+        var index = scalars.startIndex
+        var wordsSeen = 0
+        var inWord = false
+
+        while index < scalars.endIndex {
+            let isAlphaNum = alphanumerics.contains(scalars[index])
+            if isAlphaNum {
+                if !inWord {
+                    inWord = true
+                    wordsSeen += 1
+                }
+            } else if inWord {
+                inWord = false
+                if wordsSeen == wordCount {
+                    break
+                }
+            }
+            index = scalars.index(after: index)
+        }
+
+        if wordsSeen < wordCount || (inWord && wordsSeen == wordCount) {
+            return ""
+        }
+
+        let anchorTrailingPunctuation = CharacterSet(charactersIn: ".,;:!?")
+        while index < scalars.endIndex, anchorTrailingPunctuation.contains(scalars[index]) {
+            index = scalars.index(after: index)
+        }
+        while index < scalars.endIndex, CharacterSet.whitespacesAndNewlines.contains(scalars[index]) {
+            index = scalars.index(after: index)
+        }
+
+        return String(scalars[index...]).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private nonisolated static func clampAutoSendDelay(_ seconds: Double) -> Double {
