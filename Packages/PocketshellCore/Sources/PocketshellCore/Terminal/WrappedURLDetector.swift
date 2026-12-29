@@ -142,8 +142,8 @@ public enum WrappedURLDetector {
         let rightBorder: Character?
         let rightBorderCol: Int?
         /// True when `rightBorderCol` sits at the far-right terminal edge with no non-whitespace
-        /// content to its right across rows (e.g., `herdr` scrollbar thumb `│`/`┃` on some rows
-        /// and spaces on adjacent rows).
+        /// content to its right across rows (e.g., `herdr` scrollbar glyphs `▕`/`▐`/`│`/`┃` on
+        /// some rows and spaces on adjacent rows).
         let isOptionalRightEdgeBorder: Bool
     }
 
@@ -557,7 +557,7 @@ public enum WrappedURLDetector {
         }
 
         // If the tapped row has a blank scrollbar slot at the far-right edge while a nearby
-        // row shows a `herdr` scrollbar thumb (`│`/`┃`), recognize the shared optional right gutter.
+        // row shows a `herdr` scrollbar glyph (`▕`/`▐`/`│`/`┃`), recognize the shared optional right gutter.
         if rightBorder == nil, windowWidth >= 4 {
             let minRow = max(0, tappedRow - 6)
             let maxRow = min(rowMetrics.count - 1, tappedRow + 6)
