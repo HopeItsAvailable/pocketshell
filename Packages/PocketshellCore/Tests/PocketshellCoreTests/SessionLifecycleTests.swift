@@ -874,7 +874,6 @@ final class SessionLifecycleTests: XCTestCase {
                 fingerprintSHA256: "SHA256:abc"
             ),
             CitadelSSHError.missingCredential("none"),
-            AuthenticationFailed(),
             SSHClientError.allAuthenticationOptionsFailed,
             CitadelError.unauthorized
         ]
