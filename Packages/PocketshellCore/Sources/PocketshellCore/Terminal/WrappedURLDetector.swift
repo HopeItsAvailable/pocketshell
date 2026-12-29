@@ -118,13 +118,16 @@ public struct TerminalRowSnapshot: Sendable {
 public enum WrappedURLDetector {
     private static let allowedSchemes: Set<String> = ["http", "https"]
     private static let minimumTUIWrapWidth = 32
+    /// Box-drawing vertical pane dividers (including ASCII `|`) used for split-pane bounds.
     private static let verticalBorderChars: Set<Character> = [
         "│", "┃", "║", "┆", "┇", "┊", "┋", "|"
     ]
-    /// Box-drawing vertical scrollbar/gutter glyphs drawn at the far-right viewport edge by
-    /// TUIs such as `herdr` on rows where a scrollbar thumb sits (excluding ASCII `|`).
+    /// Vertical scrollbar/gutter glyphs drawn at the far-right viewport edge by TUIs such as
+    /// `herdr` (`▕` U+2595 track/resting thumb, `▐` U+2590 active thumb) and box-drawing
+    /// scrollbars (excluding ASCII `|`).
     private static let verticalScrollbarChars: Set<Character> = [
-        "│", "┃", "║", "┆", "┇", "┊", "┋"
+        "│", "┃", "║", "┆", "┇", "┊", "┋",
+        "▕", "▐", "▏", "▎", "▍", "▌", "▋", "▊", "▉", "█"
     ]
     private static let bulletLeadingChars: Set<Character> = [
         "•", "◦", "▪", "▫", "▸", "▹", "→", "‣"
@@ -139,8 +142,8 @@ public enum WrappedURLDetector {
         let rightBorder: Character?
         let rightBorderCol: Int?
         /// True when `rightBorderCol` sits at the far-right terminal edge with no non-whitespace
-        /// content to its right across rows (e.g., `herdr` scrollbar thumb `│`/`┃` on some rows
-        /// and spaces on adjacent rows).
+        /// content to its right across rows (e.g., `herdr` scrollbar glyphs `▕`/`▐`/`│`/`┃` on
+        /// some rows and spaces on adjacent rows).
         let isOptionalRightEdgeBorder: Bool
     }
 
@@ -294,6 +297,23 @@ public enum WrappedURLDetector {
             return maxEnd
         }
 
+        func hasMatchedPrecedingURLWrapColumn(for previous: RowLayout, at rowIndex: Int) -> Bool {
+            guard rowIndex > 0,
+                  previous.contentVisualWidth >= minimumTUIWrapWidth,
+                  isURLContinuationRow(previous),
+                  let preceding = layouts[rowIndex - 1],
+                  preceding.hasContent,
+                  preceding.leftBorder == previous.leftBorder,
+                  preceding.leftBorderCol == previous.leftBorderCol,
+                  preceding.contentVisualWidth >= minimumTUIWrapWidth,
+                  abs(preceding.contentEndVisualCol - previous.contentEndVisualCol) <= 1,
+                  endsWithOpenURLOrContinuation(preceding) else {
+                return false
+            }
+            let precedingLastChar = preceding.chars[preceding.contentEndCharIndex - 1]
+            return !isHardDelimiter(precedingLastChar) && !sentenceStopChars.contains(precedingLastChar)
+        }
+
         // 1. Expand across standard terminal soft-wrapped lines (`isWrappedFromPrevious == true`).
         var startRow = tappedRow
         while startRow > 0 && rows[startRow].isWrappedFromPrevious {
@@ -316,7 +336,8 @@ public enum WrappedURLDetector {
                 previous: prevLayout,
                 next: currentLayout,
                 windowWidth: windowWidth,
-                otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: prev)
+                otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: prev),
+                hasMatchedURLProseWrapColumn: hasMatchedPrecedingURLWrapColumn(for: prevLayout, at: prev)
             ) {
                 tuiJoinedBefore.insert(startRow)
                 startRow = prev
@@ -340,7 +361,8 @@ public enum WrappedURLDetector {
                         previous: currentLayout,
                         next: nextLayout,
                         windowWidth: windowWidth,
-                        otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: endRow)
+                        otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: endRow),
+                        hasMatchedURLProseWrapColumn: hasMatchedPrecedingURLWrapColumn(for: currentLayout, at: endRow)
                       ) {
                 tuiJoinedBefore.insert(next)
                 endRow = next
@@ -480,8 +502,19 @@ public enum WrappedURLDetector {
         windowWidth: Int
     ) -> PaneBounds? {
         let metrics = rowMetrics[tappedRow]
-        guard metrics.chars.indices.contains(targetCharOffset),
-              !verticalBorderChars.contains(metrics.chars[targetCharOffset]) else {
+        guard metrics.chars.indices.contains(targetCharOffset) else {
+            return nil
+        }
+        let tappedChar = metrics.chars[targetCharOffset]
+        if verticalBorderChars.contains(tappedChar) {
+            return nil
+        }
+        if verticalScrollbarChars.contains(tappedChar),
+           isFarRightEdgeScrollbarColumn(
+            metrics.charStartCols[targetCharOffset],
+            in: rowMetrics,
+            windowWidth: windowWidth
+           ) {
             return nil
         }
 
@@ -502,9 +535,9 @@ public enum WrappedURLDetector {
         var isOptionalRightEdgeBorder = false
         var rightIdx = targetCharOffset + 1
         while rightIdx < metrics.chars.count {
-            if verticalBorderChars.contains(metrics.chars[rightIdx]) {
-                let candidateChar = metrics.chars[rightIdx]
-                let candidateCol = metrics.charStartCols[rightIdx]
+            let candidateChar = metrics.chars[rightIdx]
+            let candidateCol = metrics.charStartCols[rightIdx]
+            if verticalBorderChars.contains(candidateChar) {
                 rightBorder = candidateChar
                 rightBorderCol = candidateCol
                 if verticalScrollbarChars.contains(candidateChar),
@@ -513,11 +546,18 @@ public enum WrappedURLDetector {
                 }
                 break
             }
+            if verticalScrollbarChars.contains(candidateChar),
+               isFarRightEdgeScrollbarColumn(candidateCol, in: rowMetrics, windowWidth: windowWidth) {
+                rightBorder = candidateChar
+                rightBorderCol = candidateCol
+                isOptionalRightEdgeBorder = true
+                break
+            }
             rightIdx += 1
         }
 
         // If the tapped row has a blank scrollbar slot at the far-right edge while a nearby
-        // row shows a `herdr` scrollbar thumb (`│`/`┃`), recognize the shared optional right gutter.
+        // row shows a `herdr` scrollbar glyph (`▕`/`▐`/`│`/`┃`), recognize the shared optional right gutter.
         if rightBorder == nil, windowWidth >= 4 {
             let minRow = max(0, tappedRow - 6)
             let maxRow = min(rowMetrics.count - 1, tappedRow + 6)
@@ -725,7 +765,8 @@ public enum WrappedURLDetector {
         previous: RowLayout,
         next: RowLayout,
         windowWidth: Int,
-        otherRowsMaxContentEndVisualCol: Int
+        otherRowsMaxContentEndVisualCol: Int,
+        hasMatchedURLProseWrapColumn: Bool
     ) -> Bool {
         guard previous.hasContent, next.hasContent else {
             return false
@@ -839,9 +880,10 @@ public enum WrappedURLDetector {
         let hasURLStructure = hasURLContinuationSignal(nextLeadingToken)
         let isNextFullContinuationToken = nextLeadingToken.count == (next.contentEndCharIndex - next.contentStartCharIndex)
             && next.contentVisualWidth >= minimumTUIWrapWidth
-        let reachedConfirmedProseMargin = otherRowsMaxContentEndVisualCol >= minimumTUIWrapWidth
+        let reachedConfirmedProseMargin = (otherRowsMaxContentEndVisualCol >= minimumTUIWrapWidth
             && previous.contentEndVisualCol >= otherRowsMaxContentEndVisualCol - 2
-            && previous.contentEndVisualCol <= otherRowsMaxContentEndVisualCol + 4
+            && previous.contentEndVisualCol <= otherRowsMaxContentEndVisualCol + 4)
+            || hasMatchedURLProseWrapColumn
 
         if trailingGap <= proseMarginLimit {
             return hasURLStructure || isNextFullContinuationToken || reachedConfirmedProseMargin
@@ -852,7 +894,7 @@ public enum WrappedURLDetector {
             return false
         }
         let matchesColumnWrapWidth = abs(next.contentEndVisualCol - previous.contentEndVisualCol) <= 4
-        return hasURLStructure || (isNextFullContinuationToken && matchesColumnWrapWidth)
+        return hasURLStructure || (isNextFullContinuationToken && matchesColumnWrapWidth) || hasMatchedURLProseWrapColumn
     }
 
     private static func leadingToken(in layout: RowLayout) -> ArraySlice<Character> {
@@ -891,6 +933,28 @@ public enum WrappedURLDetector {
         }
 
         return false
+    }
+
+    private static func isURLContinuationRow(_ layout: RowLayout) -> Bool {
+        guard layout.hasContent, !isLikelyNewListOrStructuralLine(layout) else {
+            return false
+        }
+
+        var schemeCheckStart = layout.contentStartCharIndex
+        while schemeCheckStart < layout.contentEndCharIndex {
+            let ch = layout.chars[schemeCheckStart]
+            if ch == "(" || ch == "[" || ch == "{" {
+                schemeCheckStart += 1
+            } else {
+                break
+            }
+        }
+        guard matchWebSchemePrefix(in: layout.chars, at: schemeCheckStart) == nil else {
+            return false
+        }
+
+        return layout.chars[layout.contentStartCharIndex..<layout.contentEndCharIndex]
+            .allSatisfy(isValidURLContinuationStart)
     }
 
     /// Strict URL structural punctuation (`/` `?` `=` `&` `#` `%`) used to distinguish a hanging
@@ -1091,7 +1155,7 @@ public enum WrappedURLDetector {
     }
 
     private static func isHardDelimiter(_ ch: Character) -> Bool {
-        if ch.isWhitespace || ch.isNewline || verticalBorderChars.contains(ch) {
+        if ch.isWhitespace || ch.isNewline || verticalBorderChars.contains(ch) || verticalScrollbarChars.contains(ch) {
             return true
         }
         switch ch {

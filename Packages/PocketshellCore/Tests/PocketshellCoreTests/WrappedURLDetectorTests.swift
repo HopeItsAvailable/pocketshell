@@ -871,4 +871,190 @@ final class WrappedURLDetectorTests: XCTestCase {
         XCTAssertEqual(narrowMatch?.url.absoluteString, "https://github.com/HopeItsAvailable/pocket")
         XCTAssertEqual(narrowMatch?.isMultiLine, false)
     }
+
+    // MARK: - Herdr Block-Element Scrollbar (U+2595 `▕` / U+2590 `▐`) Regression Tests
+
+    func testHerdrBlockElementRightEdgeScrollbarReconstructsAllFourWrappedLines() {
+        let expected = "https://github.com/HopeItsAvailable/pocketshell/blob/main/Packages/PocketshellCore/Sources/PocketshellCore/Terminal/WrappedURLDetector.swift"
+
+        // Exact 52-column live iPhone viewport inside `herdr` running `agy`:
+        // `herdr` draws `▕` (U+2595) in col 51 on every row; `agy` wraps assistant text at col 48.
+        let liveHerdrRows = [
+            TerminalRowSnapshot(
+                text: "  Key authorized and port 3001 .ipa server shut    ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  down, captain!                                   ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/HopeItsAvailable/pocketshel   ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  l/blob/main/Packages/PocketshellCore/Sources/P   ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ocketshellCore/Terminal/WrappedURLDetector.swi   ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ft                                               ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        for (row, col) in [(2, 12), (3, 12), (4, 12), (5, 3)] {
+            let match = WrappedURLDetector.detectURL(in: liveHerdrRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping live herdr row \(row)")
+            XCTAssertEqual(match?.source, .wrappedText)
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+
+        // Tapping the `▕` scrollbar cell itself or trailing whitespace must return nil.
+        XCTAssertNil(WrappedURLDetector.detectURL(in: liveHerdrRows, tappedRow: 2, tappedColumn: 51))
+        XCTAssertNil(WrappedURLDetector.detectURL(in: liveHerdrRows, tappedRow: 2, tappedColumn: 49))
+        XCTAssertNil(WrappedURLDetector.detectURL(in: liveHerdrRows, tappedRow: 5, tappedColumn: 10))
+
+        // Active/hovered `herdr` thumb renders `▐` (U+2590) mixed with `▕` (U+2595) track rows.
+        let mixedThumbRows = [
+            TerminalRowSnapshot(
+                text: "  https://github.com/HopeItsAvailable/pocketshel   ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  l/blob/main/Packages/PocketshellCore/Sources/P   ▐",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ocketshellCore/Terminal/WrappedURLDetector.swi   ▐",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ft                                               ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        for (row, col) in [(0, 10), (1, 15), (2, 18), (3, 2)] {
+            let match = WrappedURLDetector.detectURL(in: mixedThumbRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping mixed-thumb row \(row)")
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+        XCTAssertNil(WrappedURLDetector.detectURL(in: mixedThumbRows, tappedRow: 1, tappedColumn: 51))
+
+        // Single-line URL flush against `▕` must not absorb the scrollbar glyph.
+        let flushSingleLine = [
+            TerminalRowSnapshot(
+                text: "  https://example.com/flush-against-bar▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let flushMatch = WrappedURLDetector.detectURL(in: flushSingleLine, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(flushMatch?.url.absoluteString, "https://example.com/flush-against-bar")
+        XCTAssertEqual(flushMatch?.isMultiLine, false)
+    }
+
+    func testHerdrProseMarginWithWiderNeighborStitchesShortFinalFragmentAndIgnoresInlineBlocks() {
+        let expected = "https://github.com/HopeItsAvailable/pocketshell/blob/main/Packages/PocketshellCore/Sources/PocketshellCore/Terminal/WrappedURLDetector.swift"
+
+        // 54-column viewport where a wider neighbor row reaches col 51 while the 4-line URL wraps
+        // consistently at col 48 (`trailingGap = 5 > tightEdgeTolerance = 3`) and ends in `"ft"`.
+        let widerViewportRows = [
+            TerminalRowSnapshot(
+                text: "  AAAAC3NzaC1lZDI1NTE5AAAAIGb5Ype+P5bfqArKCI9uWGeYX  ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/HopeItsAvailable/pocketshel     ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  l/blob/main/Packages/PocketshellCore/Sources/P     ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ocketshellCore/Terminal/WrappedURLDetector.swi     ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  ft                                                 ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        for (row, col) in [(1, 12), (2, 12), (3, 12), (4, 3)] {
+            let match = WrappedURLDetector.detectURL(in: widerViewportRows, tappedRow: row, tappedColumn: col)
+            XCTAssertEqual(match?.url.absoluteString, expected, "Failed tapping 54-col row \(row)")
+            XCTAssertEqual(match?.isMultiLine, true)
+        }
+
+        // Negative: inline block-element progress bar must not split pane bounds or splice prose.
+        let inlineProgressBarRows = [
+            TerminalRowSnapshot(
+                text: "  https://example.com/status ████ 100%               ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  completed cleanly                                  ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+        let barMatch = WrappedURLDetector.detectURL(in: inlineProgressBarRows, tappedRow: 0, tappedColumn: 12)
+        XCTAssertEqual(barMatch?.url.absoluteString, "https://example.com/status")
+        XCTAssertEqual(barMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: inlineProgressBarRows, tappedRow: 1, tappedColumn: 4))
+    }
+
+    func testStackedEqualLengthStandaloneURLsDoNotSpliceFollowingProse() {
+        let wideStackedRows = [
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/1111111111                                        ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/2222222222                                        ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  Please review both commits                                                           ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let wideSecondMatch = WrappedURLDetector.detectURL(in: wideStackedRows, tappedRow: 1, tappedColumn: 12)
+        XCTAssertEqual(wideSecondMatch?.url.absoluteString, "https://github.com/org/repo/commit/2222222222")
+        XCTAssertEqual(wideSecondMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: wideStackedRows, tappedRow: 2, tappedColumn: 4))
+
+        let narrowerWithWiderNeighborRows = [
+            TerminalRowSnapshot(
+                text: "  AAAAC3NzaC1lZDI1NTE5AAAAIGb5Ype+P5bfqArKCI9uWGeYX  ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/1111111111      ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  https://github.com/org/repo/commit/2222222222      ▕",
+                isWrappedFromPrevious: false
+            ),
+            TerminalRowSnapshot(
+                text: "  Please review both commits                         ▕",
+                isWrappedFromPrevious: false
+            )
+        ]
+
+        let narrowSecondMatch = WrappedURLDetector.detectURL(
+            in: narrowerWithWiderNeighborRows,
+            tappedRow: 2,
+            tappedColumn: 12
+        )
+        XCTAssertEqual(narrowSecondMatch?.url.absoluteString, "https://github.com/org/repo/commit/2222222222")
+        XCTAssertEqual(narrowSecondMatch?.isMultiLine, false)
+        XCTAssertNil(WrappedURLDetector.detectURL(in: narrowerWithWiderNeighborRows, tappedRow: 3, tappedColumn: 4))
+    }
 }
