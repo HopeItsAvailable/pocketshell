@@ -65,71 +65,6 @@ public enum TerminalFontPreferences {
     }
 }
 
-/// Captured plain-text snapshot of the terminal viewport and recent scrollback for 1-finger copy.
-public struct TerminalTextSnapshot: Equatable, Sendable {
-    public let visibleText: String
-    public let scrollbackText: String
-
-    public init(visibleText: String, scrollbackText: String) {
-        self.visibleText = visibleText
-        self.scrollbackText = scrollbackText
-    }
-}
-
-/// Pure-Swift terminal buffer line unwrapper for native Copy Screen Sheet extraction.
-public enum TerminalTextExtractor {
-    public struct LineRow: Equatable, Sendable {
-        public let text: String
-        public let isWrapped: Bool
-
-        public init(text: String, isWrapped: Bool) {
-            self.text = text
-            self.isWrapped = isWrapped
-        }
-    }
-
-    /// Reconstructs logical lines by joining soft-wrapped rows (`isWrapped == true`) onto the
-    /// preceding line, trimming trailing padding spaces on each logical line, and dropping trailing
-    /// empty rows.
-    public static func unwrapLines(_ rows: [LineRow]) -> String {
-        guard !rows.isEmpty else { return "" }
-
-        var logicalLines: [String] = []
-        for row in rows {
-            if row.isWrapped, !logicalLines.isEmpty {
-                logicalLines[logicalLines.count - 1].append(row.text)
-            } else {
-                logicalLines.append(row.text)
-            }
-        }
-
-        var trimmedLines = logicalLines.map { line -> String in
-            var copy = line
-            while copy.last == " " || copy.last == "\0" {
-                copy.removeLast()
-            }
-            return copy
-        }
-
-        while trimmedLines.last?.isEmpty == true {
-            trimmedLines.removeLast()
-        }
-
-        return trimmedLines.joined(separator: "\n")
-    }
-
-    public static func visibleRows(
-        from allRows: [LineRow],
-        yDisp: Int,
-        visibleRowCount: Int
-    ) -> [LineRow] {
-        guard !allRows.isEmpty, visibleRowCount > 0 else { return [] }
-        let start = min(max(0, yDisp), max(0, allRows.count - visibleRowCount))
-        let end = min(allRows.count, start + visibleRowCount)
-        return Array(allRows[start..<end])
-    }
-}
-
 #if canImport(UIKit) && canImport(SwiftUI)
 import Observation
 import SwiftTerm
@@ -176,6 +111,16 @@ public final class TerminalViewBridge {
     @ObservationIgnored
     public var onKeyboardVisibilityChange: (@MainActor (Bool) -> Void)?
 
+    /// Optional predicate indicating whether a 1-finger hold at `(location, bounds)` on the
+    /// terminal canvas should activate native inline text selection (returning `false` inside
+    /// external gesture zones such as the Arrow Trackpad, scrollbar strip, or CommandDial puck).
+    @ObservationIgnored
+    public var shouldAllowInlineSelectionAt: (@MainActor (CGPoint, CGRect) -> Bool)? {
+        didSet {
+            terminalView?.shouldAllowInlineSelectionAt = shouldAllowInlineSelectionAt
+        }
+    }
+
     public init() {}
 
     public var isKeyboardFocused: Bool {
@@ -219,10 +164,6 @@ public final class TerminalViewBridge {
         updateKeyboardVisibility(visible)
     }
 
-    public func setSelectionMode(_ enabled: Bool) {
-        terminalView?.setSelectionModeEnabled(enabled)
-    }
-
     public func applyFontSize(_ size: Double) {
         applyFont(family: currentFontFamily, size: size)
     }
@@ -241,51 +182,6 @@ public final class TerminalViewBridge {
             terminalView.font = targetFont
             terminalView.scheduleScrollStatePublish()
         }
-    }
-
-    /// Captures unwrapped plain text of the visible viewport and recent scrollback for 1-finger copy.
-    public func captureTextSnapshot(maxScrollbackLines: Int = 300) -> TerminalTextSnapshot {
-        guard let terminal = terminalView?.getTerminal() else {
-            return TerminalTextSnapshot(visibleText: "", scrollbackText: "")
-        }
-
-        let totalCols = max(0, terminal.cols)
-        let visibleRowCount = max(0, terminal.rows)
-        let baseIndex = terminal.buffer.totalLinesTrimmed
-        let maxScan = SwiftTermHostView.scrollbackLines + visibleRowCount + 200
-
-        var allRows: [TerminalTextExtractor.LineRow] = []
-        var rowIndex = baseIndex
-        var scanned = 0
-        while scanned < maxScan, let bufferLine = terminal.getScrollInvariantLine(row: rowIndex) {
-            let colLimit = min(totalCols, bufferLine.count)
-            var lineText = ""
-            lineText.reserveCapacity(colLimit)
-            for col in 0..<colLimit {
-                let cell = bufferLine[col]
-                if cell.width == 0 { continue }
-                let ch = terminal.getCharacter(for: cell)
-                lineText.append(ch == "\0" ? " " : ch)
-            }
-            allRows.append(TerminalTextExtractor.LineRow(text: lineText, isWrapped: bufferLine.isWrapped))
-            rowIndex += 1
-            scanned += 1
-        }
-
-        let clampedScrollbackCount = max(visibleRowCount, maxScrollbackLines)
-        let scrollbackSlice = allRows.count > clampedScrollbackCount
-            ? Array(allRows.suffix(clampedScrollbackCount))
-            : allRows
-        let visibleSlice = TerminalTextExtractor.visibleRows(
-            from: allRows,
-            yDisp: terminal.buffer.yDisp,
-            visibleRowCount: visibleRowCount
-        )
-
-        return TerminalTextSnapshot(
-            visibleText: TerminalTextExtractor.unwrapLines(visibleSlice),
-            scrollbackText: TerminalTextExtractor.unwrapLines(scrollbackSlice)
-        )
     }
 
     private func updateKeyboardVisibility(_ visible: Bool) {
@@ -331,6 +227,7 @@ public final class TerminalViewBridge {
     public func reset() {
         terminalView?.onScrollStateChange = nil
         terminalView?.onFirstResponderChange = nil
+        terminalView?.shouldAllowInlineSelectionAt = nil
         terminalView?.resignFirstResponder()
         pendingChunks.removeAll()
         terminalView = nil
@@ -352,6 +249,7 @@ public final class TerminalViewBridge {
 
     internal func attach(_ view: PocketshellTerminalView) {
         self.terminalView = view
+        view.shouldAllowInlineSelectionAt = shouldAllowInlineSelectionAt
         view.onScrollStateChange = { [weak self] state in
             self?.publishScrollState(state)
         }
@@ -369,7 +267,7 @@ public final class TerminalViewBridge {
     }
 }
 
-/// `SwiftTerm.TerminalView` subclass tailored for iPhone touch scrolling:
+/// `SwiftTerm.TerminalView` subclass tailored for iPhone touch scrolling and direct inline copy:
 /// - Single-finger vertical swipes smoothly scroll local scrollback in normal mode without
 ///   accidental text selection or copy/paste popups.
 /// - In mouse-reporting TUIs (`tmux`, `herdr`, `agy`), suppresses SwiftTerm's left-button
@@ -377,18 +275,30 @@ public final class TerminalViewBridge {
 ///   mouse-wheel events (`button 4`/`5`, encoded in the active protocol such as SGR `<64`/`<65`).
 /// - In alternate-screen apps without mouse reporting (`less`, `man`), falls back to Up/Down
 ///   cursor keys respecting `applicationCursor`.
+/// - Deliberate 1-finger hold (~0.35s) outside the Arrow Trackpad zone activates SwiftTerm's
+///   native inline word selection right at the touch point with drag handles and the native Copy
+///   edit menu — even inside remote mouse-reporting TUIs — pausing scroll gestures while handles
+///   are active and resuming immediately once copied or dismissed.
 /// - Publishes live scroll metrics to `TerminalViewBridge` for the right-edge draggable scrollbar.
 @MainActor
 internal final class PocketshellTerminalView: TerminalView {
+    static let inlineSelectionHoldDuration: TimeInterval = 0.35
+
     var onScrollStateChange: (@MainActor (TerminalScrollState) -> Void)?
     var onFirstResponderChange: (@MainActor (Bool) -> Void)?
+    var shouldAllowInlineSelectionAt: (@MainActor (CGPoint, CGRect) -> Bool)?
 
     private var isConfiguredForPocketshell = false
     private var isScrollPublishScheduled = false
     private var wheelAccumulator = TerminalWheelScrollAccumulator()
     internal private(set) var wheelScrollPanGesture: UIPanGestureRecognizer?
     private var wheelScrollDelegate: WheelScrollGestureDelegate?
-    private var builtInLongPressRecognizers: [UILongPressGestureRecognizer] = []
+    internal private(set) var inlineSelectionLongPressGesture: UILongPressGestureRecognizer?
+    private var inlineSelectionDelegate: InlineSelectionGestureDelegate?
+    internal private(set) weak var activeSelectionPanGesture: UIPanGestureRecognizer?
+    internal private(set) var isInlineSelectionActive = false
+    private var savedAllowMouseReporting: Bool?
+    private var lastSelectionEndedUptime: TimeInterval = 0
 
     override init(frame: CGRect, font: UIFont? = nil, options: TerminalOptions) {
         super.init(frame: frame, font: font, options: options)
@@ -416,19 +326,18 @@ internal final class PocketshellTerminalView: TerminalView {
         return didResign
     }
 
-    func setSelectionModeEnabled(_ enabled: Bool) {
-        for recognizer in builtInLongPressRecognizers {
-            recognizer.isEnabled = enabled
-        }
-        if !enabled {
-            dismissAccidentalSelectionIfNeeded()
-        }
+    var shouldSuppressURLTapAfterSelectionDismissal: Bool {
+        lastSelectionEndedUptime > 0
+            && (ProcessInfo.processInfo.systemUptime - lastSelectionEndedUptime) < 0.25
     }
 
     var currentScrollMode: TerminalScrollMode {
         let terminal = getTerminal()
+        let effectiveAllowMouseReporting = isInlineSelectionActive
+            ? (savedAllowMouseReporting ?? allowMouseReporting)
+            : allowMouseReporting
         return TerminalScrollMode.resolve(
-            allowMouseReporting: allowMouseReporting,
+            allowMouseReporting: effectiveAllowMouseReporting,
             isMouseReportingEnabled: terminal.mouseMode != .off,
             isAlternateBuffer: terminal.isCurrentBufferAlternate
         )
@@ -440,13 +349,12 @@ internal final class PocketshellTerminalView: TerminalView {
         // ExtraKeysDrawerView is the sole accessory bar above the iOS keyboard.
         inputAccessoryView = nil
 
-        // Disable SwiftTerm's 0.7s long-press context menu (conflicts with HoldArrowTrackpadOverlay
-        // and triggers accidental Select/Copy/Paste during slow thumb scrolls) and any SwiftTerm
-        // pan recognizers that hijack single-finger vertical scrolling.
+        // Disable SwiftTerm's 0.7s long-press context menu (replaced below by our direct 0.35s
+        // inline word-selection recognizer gated by `shouldAllowInlineSelectionAt`) and any
+        // initial plain UIPanGestureRecognizer that would hijack single-finger vertical scrolling.
         for recognizer in gestureRecognizers ?? [] {
             if let longPress = recognizer as? UILongPressGestureRecognizer {
                 longPress.isEnabled = false
-                builtInLongPressRecognizers.append(longPress)
             } else if type(of: recognizer) == UIPanGestureRecognizer.self {
                 recognizer.isEnabled = false
             }
@@ -465,6 +373,20 @@ internal final class PocketshellTerminalView: TerminalView {
         wheelScrollPanGesture = wheelPan
         super.addGestureRecognizer(wheelPan)
 
+        let inlineLongPress = UILongPressGestureRecognizer(
+            target: self,
+            action: #selector(handleInlineSelectionLongPress(_:))
+        )
+        inlineLongPress.minimumPressDuration = Self.inlineSelectionHoldDuration
+        inlineLongPress.numberOfTouchesRequired = 1
+        inlineLongPress.allowableMovement = 12
+        inlineLongPress.cancelsTouchesInView = true
+        let selectionDelegate = InlineSelectionGestureDelegate(terminalView: self)
+        inlineLongPress.delegate = selectionDelegate
+        inlineSelectionDelegate = selectionDelegate
+        inlineSelectionLongPressGesture = inlineLongPress
+        super.addGestureRecognizer(inlineLongPress)
+
         panGestureRecognizer.addTarget(
             self,
             action: #selector(handleScrollViewPanStateChange(_:))
@@ -475,16 +397,101 @@ internal final class PocketshellTerminalView: TerminalView {
     }
 
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
-        if isConfiguredForPocketshell {
-            // Block SwiftTerm's dynamically added `panMouseGesture` (mouse-drag selection) and
-            // `panSelectionGesture` (hijacks single-finger vertical scroll) while preserving
-            // UIKit scroll-view recognizers, pinch-to-zoom, taps, and our `wheelScrollPanGesture`.
-            if type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
-               gestureRecognizer !== wheelScrollPanGesture {
+        if isConfiguredForPocketshell,
+           type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
+           gestureRecognizer !== wheelScrollPanGesture {
+            if hasActiveSelection {
+                // Allow SwiftTerm's `panSelectionGesture` while text selection is active so the
+                // user can smoothly drag the start/end selection handles.
+                activeSelectionPanGesture = gestureRecognizer as? UIPanGestureRecognizer
+                super.addGestureRecognizer(gestureRecognizer)
+                updateScrollInteractionMode()
                 return
             }
+            // Block SwiftTerm's dynamically added `panMouseGesture` (mouse-drag selection)
+            // while preserving UIKit scroll-view recognizers, pinch-to-zoom, taps, and
+            // `wheelScrollPanGesture`.
+            return
         }
         super.addGestureRecognizer(gestureRecognizer)
+    }
+
+    override func removeGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
+        super.removeGestureRecognizer(gestureRecognizer)
+        if gestureRecognizer === activeSelectionPanGesture {
+            activeSelectionPanGesture = nil
+            if isConfiguredForPocketshell {
+                if !hasActiveSelection {
+                    endInlineSelectionIfNeeded()
+                } else {
+                    updateScrollInteractionMode()
+                    scheduleScrollStatePublish()
+                }
+            }
+        }
+    }
+
+    override func copy(_ sender: Any?) {
+        super.copy(sender)
+        endInlineSelectionIfNeeded()
+    }
+
+    override func paste(_ sender: Any?) {
+        super.paste(sender)
+        endInlineSelectionIfNeeded()
+    }
+
+    override func selectionChanged(source: Terminal) {
+        super.selectionChanged(source: source)
+        guard isConfiguredForPocketshell else { return }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if !self.hasActiveSelection {
+                self.endInlineSelectionIfNeeded()
+            } else {
+                self.updateScrollInteractionMode()
+            }
+        }
+    }
+
+    internal func beginInlineSelection(at point: CGPoint) {
+        if !isInlineSelectionActive {
+            savedAllowMouseReporting = allowMouseReporting
+            allowMouseReporting = false
+            isInlineSelectionActive = true
+        }
+        showStandardContextMenu(at: point)
+        select(nil)
+        if !hasActiveSelection {
+            endInlineSelectionIfNeeded()
+            return
+        }
+        updateScrollInteractionMode()
+        scheduleScrollStatePublish()
+    }
+
+    internal func endInlineSelectionIfNeeded() {
+        let wasSelecting = isInlineSelectionActive || activeSelectionPanGesture != nil
+        if isInlineSelectionActive {
+            isInlineSelectionActive = false
+            if let restored = savedAllowMouseReporting {
+                allowMouseReporting = restored
+            }
+            savedAllowMouseReporting = nil
+        }
+        if wasSelecting {
+            lastSelectionEndedUptime = ProcessInfo.processInfo.systemUptime
+        }
+        updateScrollInteractionMode()
+        scheduleScrollStatePublish()
+    }
+
+    @objc private func handleInlineSelectionLongPress(_ gesture: UILongPressGestureRecognizer) {
+        guard gesture.state == .began else { return }
+        let location = gesture.location(in: self)
+        let pulse = UIImpactFeedbackGenerator(style: .light)
+        pulse.impactOccurred()
+        beginInlineSelection(at: location)
     }
 
     override var contentOffset: CGPoint {
@@ -503,7 +510,7 @@ internal final class PocketshellTerminalView: TerminalView {
     }
 
     override func mouseModeChanged(source: Terminal) {
-        // Intentionally omit `super.mouseModeChanged(source:)` so SwiftTerm 1.21.0 never installs
+        // Intentionally omit `super.mouseModeChanged(source:)` so SwiftTerm never installs
         // its left-button drag-selection `panMouseGesture`. Single-finger vertical swipes are
         // routed through `wheelScrollPanGesture` as mouse-wheel events instead.
         // Guard against re-entrant `Terminal.init` -> `Terminal.setup()` callbacks while
@@ -532,6 +539,16 @@ internal final class PocketshellTerminalView: TerminalView {
 
     func updateScrollInteractionMode() {
         guard isConfiguredForPocketshell else { return }
+        if hasActiveSelection {
+            // Pause local UIScrollView panning and remote wheel panning while a text selection
+            // is active so dragging the selection start/end handles never fights scrolling.
+            if isScrollEnabled {
+                isScrollEnabled = false
+            }
+            wheelScrollPanGesture?.isEnabled = false
+            wheelAccumulator.reset()
+            return
+        }
         let mode = currentScrollMode
         let isLocalScroll = !mode.isRemoteScroll
         if isScrollEnabled != isLocalScroll {
@@ -661,6 +678,9 @@ internal final class PocketshellTerminalView: TerminalView {
         if hasActiveSelection {
             clearSelection()
         }
+        if isInlineSelectionActive {
+            endInlineSelectionIfNeeded()
+        }
     }
 
     @objc private func handleScrollViewPanStateChange(_ gesture: UIPanGestureRecognizer) {
@@ -712,6 +732,7 @@ private final class WheelScrollGestureDelegate: NSObject, UIGestureRecognizerDel
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard let terminalView,
               let pan = gestureRecognizer as? UIPanGestureRecognizer,
+              !terminalView.hasActiveSelection,
               terminalView.currentScrollMode.isRemoteScroll,
               pan.numberOfTouches == 1 else {
             return false
@@ -722,6 +743,38 @@ private final class WheelScrollGestureDelegate: NSObject, UIGestureRecognizerDel
             translation: translation,
             velocity: velocity
         )
+    }
+
+    func gestureRecognizer(
+        _ gestureRecognizer: UIGestureRecognizer,
+        shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
+    ) -> Bool {
+        false
+    }
+}
+
+@MainActor
+private final class InlineSelectionGestureDelegate: NSObject, UIGestureRecognizerDelegate {
+    weak var terminalView: PocketshellTerminalView?
+
+    init(terminalView: PocketshellTerminalView) {
+        self.terminalView = terminalView
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard let terminalView else { return false }
+        let location = touch.location(in: terminalView)
+        if let predicate = terminalView.shouldAllowInlineSelectionAt {
+            return predicate(location, terminalView.bounds)
+        }
+        return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard let terminalView else { return false }
+        return gestureRecognizer.numberOfTouches == 1
+            && !terminalView.isDragging
+            && !terminalView.isDecelerating
     }
 
     func gestureRecognizer(
@@ -894,6 +947,7 @@ public struct SwiftTermHostView: UIViewRepresentable {
         terminalView.nativeForegroundColor = fg
         terminalView.caretColor = cursor
         terminalView.selectedTextBackgroundColor = selection
+        terminalView.selectionHandleColor = cursor
         terminalView.installColors(palette.swiftTermAnsiColors)
     }
 
@@ -967,6 +1021,14 @@ public struct SwiftTermHostView: UIViewRepresentable {
                   let terminalView,
                   terminalView.bounds.width > 0,
                   terminalView.bounds.height > 0 else {
+                return
+            }
+
+            if terminalView.hasActiveSelection {
+                return
+            }
+            if let pocketshellView = terminalView as? PocketshellTerminalView,
+               pocketshellView.shouldSuppressURLTapAfterSelectionDismissal {
                 return
             }
 

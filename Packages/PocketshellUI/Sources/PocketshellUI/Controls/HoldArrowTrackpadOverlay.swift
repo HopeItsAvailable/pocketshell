@@ -1,7 +1,7 @@
 import SwiftUI
 import UIKit
 
-/// Configurable screen region where a 1-finger hold activates the Arrow Trackpad vs Copy Sheet.
+/// Configurable screen region where a 1-finger hold activates the Arrow Trackpad vs native inline selection.
 public enum HoldArrowZone: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable, Codable {
     case rightHalf
     case leftHalf
@@ -15,17 +15,17 @@ public enum HoldArrowZone: String, CaseIterable, Identifiable, Equatable, Hashab
     public var displayName: String {
         switch self {
         case .rightHalf:
-            return "Right Half Arrows / Left Copy"
+            return "Right Half Arrows / Left Select"
         case .leftHalf:
-            return "Left Half Arrows / Right Copy"
+            return "Left Half Arrows / Right Select"
         case .topHalf:
-            return "Top Half Arrows / Bottom Copy"
+            return "Top Half Arrows / Bottom Select"
         case .bottomHalf:
-            return "Bottom Half Arrows / Top Copy"
+            return "Bottom Half Arrows / Top Select"
         case .fullScreen:
             return "Full Screen Arrows"
         case .off:
-            return "Off / Full Screen Copy"
+            return "Off (Full Screen Select)"
         }
     }
 
@@ -50,12 +50,11 @@ public enum HoldArrowZone: String, CaseIterable, Identifiable, Equatable, Hashab
 
 /// Touch-and-hold transparent gesture layer + obsidian/mint directional HUD.
 ///
-/// Passes single taps, quick scrolls, and two-finger pinch-to-zoom transparently through to the
-/// underlying terminal canvas. After holding stationary for `holdDuration` (default `0.25s`):
-/// - Inside the configured `HoldArrowZone` (when enabled): engages arrow trackpad mode with a
-///   haptic pulse and emits discrete `ArrowDirection` steps as the finger drags.
-/// - Outside the arrow zone (the Copy zone): invokes `onCopyZoneLongPress` to open the native
-///   selectable Copy Screen Sheet cleanly with 1 finger.
+/// Passes single taps, quick scrolls, two-finger pinch-to-zoom, and holds outside the configured
+/// `HoldArrowZone` straight through untouched to the underlying terminal canvas (where holding
+/// triggers native inline iOS text selection). After holding stationary for `holdDuration`
+/// (default `0.25s`) inside the active `HoldArrowZone`, engages arrow trackpad mode with a haptic
+/// pulse and emits discrete `ArrowDirection` steps as the finger drags.
 public struct HoldArrowTrackpadOverlay: View {
     private let holdDuration: TimeInterval
     private let stepPoints: Double
@@ -66,7 +65,6 @@ public struct HoldArrowTrackpadOverlay: View {
     private let excludedBottomRightSize: CGSize
     private let excludedTrailingWidth: CGFloat
     private let onArrow: (ArrowDirection) -> Void
-    private let onCopyZoneLongPress: (() -> Void)?
 
     @State private var isTrackpadActive = false
     @State private var activeDirection: ArrowDirection?
@@ -81,8 +79,7 @@ public struct HoldArrowTrackpadOverlay: View {
         hapticsEnabled: Bool = true,
         excludedBottomRightSize: CGSize = CGSize(width: 92, height: 92),
         excludedTrailingWidth: CGFloat = 0,
-        onArrow: @escaping (ArrowDirection) -> Void,
-        onCopyZoneLongPress: (() -> Void)? = nil
+        onArrow: @escaping (ArrowDirection) -> Void
     ) {
         self.holdDuration = holdDuration
         self.stepPoints = stepPoints
@@ -93,7 +90,6 @@ public struct HoldArrowTrackpadOverlay: View {
         self.excludedBottomRightSize = excludedBottomRightSize
         self.excludedTrailingWidth = excludedTrailingWidth
         self.onArrow = onArrow
-        self.onCopyZoneLongPress = onCopyZoneLongPress
     }
 
     /// Determines whether a touch at `location` inside `bounds` may initiate the arrow trackpad,
@@ -133,9 +129,10 @@ public struct HoldArrowTrackpadOverlay: View {
         return zone.contains(location, in: bounds)
     }
 
-    /// Determines whether a touch at `location` inside `bounds` belongs to the 1-finger Copy zone
-    /// (the complement of the active Arrow Trackpad zone inside the interactive terminal canvas).
-    public nonisolated static func shouldAcceptCopyHold(
+    /// Determines whether a touch at `location` inside `bounds` passes through to the terminal
+    /// canvas for direct 1-finger hold inline text selection (the complement of the active Arrow
+    /// Trackpad zone inside the interactive terminal canvas).
+    public nonisolated static func shouldAllowInlineSelection(
         at location: CGPoint,
         in bounds: CGRect,
         zone: HoldArrowZone,
@@ -202,8 +199,7 @@ public struct HoldArrowTrackpadOverlay: View {
                         stepCount = count
                     }
                 },
-                onArrow: onArrow,
-                onCopyZoneLongPress: onCopyZoneLongPress
+                onArrow: onArrow
             )
 
             if isTrackpadActive {
@@ -312,7 +308,6 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
     let excludedTrailingWidth: CGFloat
     let onStateChange: @MainActor (Bool, ArrowDirection?, Int) -> Void
     let onArrow: (ArrowDirection) -> Void
-    let onCopyZoneLongPress: (() -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(
@@ -323,8 +318,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             excludedBottomRightSize: excludedBottomRightSize,
             excludedTrailingWidth: excludedTrailingWidth,
             onStateChange: onStateChange,
-            onArrow: onArrow,
-            onCopyZoneLongPress: onCopyZoneLongPress
+            onArrow: onArrow
         )
     }
 
@@ -346,8 +340,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             excludedBottomRightSize: excludedBottomRightSize,
             excludedTrailingWidth: excludedTrailingWidth,
             onStateChange: onStateChange,
-            onArrow: onArrow,
-            onCopyZoneLongPress: onCopyZoneLongPress
+            onArrow: onArrow
         )
         return view
     }
@@ -364,8 +357,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             excludedBottomRightSize: excludedBottomRightSize,
             excludedTrailingWidth: excludedTrailingWidth,
             onStateChange: onStateChange,
-            onArrow: onArrow,
-            onCopyZoneLongPress: onCopyZoneLongPress
+            onArrow: onArrow
         )
         if let containerView = uiView.resolveGestureContainerView() {
             context.coordinator.attach(to: containerView)
@@ -432,8 +424,6 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         private var excludedTrailingWidth: CGFloat
         private var onStateChange: @MainActor (Bool, ArrowDirection?, Int) -> Void
         private var onArrow: (ArrowDirection) -> Void
-        private var onCopyZoneLongPress: (() -> Void)?
-        private var activeGestureIsCopyHold = false
 
         weak var passthroughView: UIView?
 
@@ -458,8 +448,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             excludedBottomRightSize: CGSize,
             excludedTrailingWidth: CGFloat,
             onStateChange: @escaping @MainActor (Bool, ArrowDirection?, Int) -> Void,
-            onArrow: @escaping (ArrowDirection) -> Void,
-            onCopyZoneLongPress: (() -> Void)?
+            onArrow: @escaping (ArrowDirection) -> Void
         ) {
             self.engine = ArrowTrackpadEngine(stepPoints: stepPoints)
             self.isArrowTrackpadEnabled = isArrowTrackpadEnabled
@@ -469,7 +458,6 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             self.excludedTrailingWidth = excludedTrailingWidth
             self.onStateChange = onStateChange
             self.onArrow = onArrow
-            self.onCopyZoneLongPress = onCopyZoneLongPress
             super.init()
         }
 
@@ -483,8 +471,7 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             excludedBottomRightSize: CGSize,
             excludedTrailingWidth: CGFloat,
             onStateChange: @escaping @MainActor (Bool, ArrowDirection?, Int) -> Void,
-            onArrow: @escaping (ArrowDirection) -> Void,
-            onCopyZoneLongPress: (() -> Void)?
+            onArrow: @escaping (ArrowDirection) -> Void
         ) {
             isDeferringStateCallbacks = true
             defer { isDeferringStateCallbacks = false }
@@ -497,11 +484,10 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             self.excludedTrailingWidth = excludedTrailingWidth
             self.onStateChange = onStateChange
             self.onArrow = onArrow
-            self.onCopyZoneLongPress = onCopyZoneLongPress
             longPressRecognizer.minimumPressDuration = max(0.12, holdDuration)
-            let canRecognizeAnyHold = isEnabled && (isArrowTrackpadEnabled && zone != .off || onCopyZoneLongPress != nil)
-            longPressRecognizer.isEnabled = canRecognizeAnyHold
-            if !canRecognizeAnyHold, engine.isActive {
+            let canRecognizeArrowHold = isEnabled && isArrowTrackpadEnabled && zone != .off
+            longPressRecognizer.isEnabled = canRecognizeArrowHold
+            if !canRecognizeArrowHold, engine.isActive {
                 engine.end()
                 scheduleInactiveReset()
             }
@@ -571,34 +557,27 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
             switch recognizer.state {
             case .began:
                 let bounds = overlayView?.bounds ?? .zero
-                let isArrowHold = isArrowTrackpadEnabled
-                    && HoldArrowTrackpadOverlay.shouldAcceptTouch(
+                guard isArrowTrackpadEnabled,
+                      zone != .off,
+                      HoldArrowTrackpadOverlay.shouldAcceptTouch(
                         at: location,
                         in: bounds,
                         zone: zone,
                         excludedBottomRightSize: excludedBottomRightSize,
                         excludedTrailingWidth: excludedTrailingWidth
-                    )
-
-                if isArrowHold {
-                    activeGestureIsCopyHold = false
-                    engine.begin(at: location)
-                    if hapticsEnabled {
-                        let pulse = UIImpactFeedbackGenerator(style: .medium)
-                        pulse.impactOccurred()
-                    }
-                    notifyStateChange(true, nil, 0)
-                } else if let onCopyZoneLongPress {
-                    activeGestureIsCopyHold = true
-                    if hapticsEnabled {
-                        let pulse = UIImpactFeedbackGenerator(style: .light)
-                        pulse.impactOccurred()
-                    }
-                    onCopyZoneLongPress()
+                      ) else {
+                    return
                 }
 
+                engine.begin(at: location)
+                if hapticsEnabled {
+                    let pulse = UIImpactFeedbackGenerator(style: .medium)
+                    pulse.impactOccurred()
+                }
+                notifyStateChange(true, nil, 0)
+
             case .changed:
-                guard !activeGestureIsCopyHold else { return }
+                guard engine.isActive else { return }
                 let emitted = engine.update(to: location)
                 guard !emitted.isEmpty else { return }
                 let tick = hapticsEnabled ? UIImpactFeedbackGenerator(style: .light) : nil
@@ -609,7 +588,6 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
                 notifyStateChange(true, engine.activeDirection, engine.emittedStepCount)
 
             case .ended, .cancelled, .failed:
-                activeGestureIsCopyHold = false
                 let wasActive = engine.isActive
                 engine.end()
                 if wasActive {
@@ -622,32 +600,21 @@ private struct PassthroughLongPressBridge: UIViewRepresentable {
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-            guard let overlayView = passthroughView,
+            guard isArrowTrackpadEnabled,
+                  zone != .off,
+                  let overlayView = passthroughView,
                   overlayView.window != nil,
                   !overlayView.isHidden else {
                 return false
             }
             let location = touch.location(in: overlayView)
-            if isArrowTrackpadEnabled && HoldArrowTrackpadOverlay.shouldAcceptTouch(
+            return HoldArrowTrackpadOverlay.shouldAcceptTouch(
                 at: location,
                 in: overlayView.bounds,
                 zone: zone,
                 excludedBottomRightSize: excludedBottomRightSize,
                 excludedTrailingWidth: excludedTrailingWidth
-            ) {
-                return true
-            }
-            if onCopyZoneLongPress != nil && HoldArrowTrackpadOverlay.shouldAcceptCopyHold(
-                at: location,
-                in: overlayView.bounds,
-                zone: zone,
-                isArrowTrackpadEnabled: isArrowTrackpadEnabled,
-                excludedBottomRightSize: excludedBottomRightSize,
-                excludedTrailingWidth: excludedTrailingWidth
-            ) {
-                return true
-            }
-            return false
+            )
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {

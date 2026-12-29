@@ -19,7 +19,6 @@ public struct ExtraKeysDrawerView: View {
     private let onSendSequence: (String) -> Void
     private let onVoiceTap: () -> Void
     private let onImageTap: () -> Void
-    private let onCopyScreenTap: (() -> Void)?
     private let onInsertSnippet: (QuickSnippetModel, Bool) -> Void
     private let onAddSnippet: (QuickSnippetModel) -> Void
     private let onDeleteSnippet: (UUID) -> Void
@@ -37,7 +36,6 @@ public struct ExtraKeysDrawerView: View {
         onSendSequence: @escaping (String) -> Void,
         onVoiceTap: @escaping () -> Void,
         onImageTap: @escaping () -> Void,
-        onCopyScreenTap: (() -> Void)? = nil,
         onInsertSnippet: @escaping (QuickSnippetModel, Bool) -> Void,
         onAddSnippet: @escaping (QuickSnippetModel) -> Void,
         onDeleteSnippet: @escaping (UUID) -> Void
@@ -49,7 +47,6 @@ public struct ExtraKeysDrawerView: View {
         self.onSendSequence = onSendSequence
         self.onVoiceTap = onVoiceTap
         self.onImageTap = onImageTap
-        self.onCopyScreenTap = onCopyScreenTap
         self.onInsertSnippet = onInsertSnippet
         self.onAddSnippet = onAddSnippet
         self.onDeleteSnippet = onDeleteSnippet
@@ -93,13 +90,6 @@ public struct ExtraKeysDrawerView: View {
                 iconAccessoryKey(symbol: "camera.fill", accessibility: "Upload image", tint: ObsidianTheme.textPrimary) {
                     triggerLightHaptic()
                     onImageTap()
-                }
-
-                if let onCopyScreenTap {
-                    iconAccessoryKey(symbol: "doc.on.doc", accessibility: "Copy terminal text", tint: ObsidianTheme.textPrimary) {
-                        triggerLightHaptic()
-                        onCopyScreenTap()
-                    }
                 }
 
                 barDivider

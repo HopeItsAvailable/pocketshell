@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 import PocketshellCore
@@ -35,7 +36,7 @@ struct HostEditorSession: Identifiable, Equatable {
 
 /// Application composition root coordinating `PocketshellCore` (Keychain, Citadel SSH/SFTP,
 /// SwiftTerm), `PocketshellUI` (Hosts, Editor, Settings, Workspace, CommandDial, ExtraKeys,
-/// ArrowTrackpad, CopySheet, URLConfirmation), and `PocketshellVoiceMedia` (Apple Speech &
+/// ArrowTrackpad, URLConfirmation), and `PocketshellVoiceMedia` (Apple Speech &
 /// OpenAI-compatible Whisper API voice dictation, plus EXIF-preserving SFTP image upload).
 @MainActor
 @Observable
@@ -60,9 +61,7 @@ final class PocketshellWorkspaceStore {
     var drawerPanel: ExtraKeysDrawerPanel = .collapsed
     var isExtraKeysVisible: Bool = true
     var isKeyboardVisible: Bool = false
-    var isSelectModeActive: Bool = false
     var pendingURL: URLConfirmationPayload?
-    var copySheetPayload: TerminalCopySnapshotPayload?
 
     var isSettingsPresented: Bool = false
     var isMediaIntakePresented: Bool = false
@@ -402,6 +401,10 @@ final class PocketshellWorkspaceStore {
             guard let self, self.activeSessionID == sessionID else { return }
             self.isKeyboardVisible = visible
         }
+        bridge.shouldAllowInlineSelectionAt = { [weak self] location, bounds in
+            guard let self, self.activeSessionID == sessionID else { return false }
+            return self.shouldAllowInlineTerminalSelection(at: location, in: bounds)
+        }
         let uploadConfiguration = HostProfileAdapter.makeUploadConfiguration(
             for: profile,
             settings: settings
@@ -462,7 +465,6 @@ final class PocketshellWorkspaceStore {
             existingSession.terminalBridge.dismissKeyboard()
         }
         isKeyboardVisible = false
-        exitSelectMode()
 
         sessions.append(session)
         activeSessionID = sessionID
@@ -476,7 +478,6 @@ final class PocketshellWorkspaceStore {
     func selectTab(_ sessionID: UUID) {
         guard let session = sessions.first(where: { $0.id == sessionID }) else { return }
         let previousSession = activeSession
-        exitSelectMode()
         if previousSession?.id != sessionID {
             let shouldTransferFocus = isKeyboardVisible || (previousSession?.terminalBridge.isKeyboardFocused ?? false)
             for existingSession in sessions where existingSession.id != sessionID {
@@ -499,9 +500,6 @@ final class PocketshellWorkspaceStore {
     func closeTab(_ sessionID: UUID) {
         guard let index = sessions.firstIndex(where: { $0.id == sessionID }) else { return }
         let wasActive = (activeSessionID == sessionID)
-        if wasActive {
-            exitSelectMode()
-        }
         let session = sessions.remove(at: index)
 
         session.cancelLifecycle()
@@ -548,8 +546,6 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.dismissError()
         isMediaIntakePresented = false
         isNewTabHostPickerPresented = false
-        copySheetPayload = nil
-        exitSelectMode()
         for session in sessions {
             session.terminalBridge.dismissKeyboard()
         }
@@ -679,8 +675,8 @@ final class PocketshellWorkspaceStore {
 
     /// Handles workspace-level `CommandDialAction` side effects not already performed by
     /// `TerminalWorkspaceView` (which already invokes `onSendSequence` for `.sendKey`/`.tmux`,
-    /// `onVoiceTap` for `.openVoice`, `onImageTap` for `.uploadImage`, `onRequestCopyScreen`
-    /// for `.copyScreen`, and updates `drawerPanel` for `.openSnippets`).
+    /// `onVoiceTap` for `.openVoice`, `onImageTap` for `.uploadImage`, and updates `drawerPanel`
+    /// for `.openSnippets`).
     func handleCommandDialAction(_ action: CommandDialAction) {
         switch action {
         case .pasteClipboard:
@@ -689,11 +685,26 @@ final class PocketshellWorkspaceStore {
             }
         case .toggleKeyboard:
             toggleKeyboardSynchronized()
-        case .toggleSelectMode:
-            toggleSelectMode()
-        case .copyScreen, .openVoice, .uploadImage, .openSnippets, .sendKey, .tmux:
+        case .openVoice, .uploadImage, .openSnippets, .sendKey, .tmux:
             break
         }
+    }
+
+    /// Determines whether a direct 1-finger hold on the terminal canvas at `location` inside
+    /// `bounds` should initiate native inline text selection (outside the active Arrow Zone,
+    /// right-edge scrollbar strip, and CommandDial puck).
+    func shouldAllowInlineTerminalSelection(at location: CGPoint, in bounds: CGRect) -> Bool {
+        guard isShowingWorkspace, !isVoiceOverlayPresented else {
+            return false
+        }
+        return HoldArrowTrackpadOverlay.shouldAllowInlineSelection(
+            at: location,
+            in: bounds,
+            zone: settings.holdArrowZone,
+            isArrowTrackpadEnabled: settings.holdArrowEnabled,
+            excludedBottomRightSize: CGSize(width: 92, height: 92),
+            excludedTrailingWidth: TerminalScrollbarOverlay.touchStripWidth + 4
+        )
     }
 
     /// Toggles the iOS software keyboard using the true synchronized visibility state so that
@@ -707,7 +718,6 @@ final class PocketshellWorkspaceStore {
             isKeyboardVisible = false
             activeSession?.terminalBridge.dismissKeyboard()
         } else {
-            exitSelectMode()
             isExtraKeysVisible = true
             isKeyboardVisible = true
             activeSession?.terminalBridge.focusKeyboard()
@@ -718,37 +728,6 @@ final class PocketshellWorkspaceStore {
     func handleSystemKeyboardVisibilityChange(_ visible: Bool) {
         isKeyboardVisible = visible
         activeSession?.terminalBridge.syncKeyboardVisibility(visible)
-    }
-
-    func presentCopyScreenSheet() {
-        guard let activeSession else { return }
-        exitSelectMode()
-        activeSession.terminalBridge.dismissKeyboard()
-        isKeyboardVisible = false
-        let snapshot = activeSession.terminalBridge.captureTextSnapshot()
-        copySheetPayload = TerminalCopySnapshotPayload(
-            title: activeSession.host.name,
-            visibleText: snapshot.visibleText,
-            scrollbackText: snapshot.scrollbackText
-        )
-    }
-
-    func toggleSelectMode() {
-        let next = !isSelectModeActive
-        isSelectModeActive = next
-        if next {
-            activeSession?.terminalBridge.dismissKeyboard()
-            isKeyboardVisible = false
-        }
-        activeSession?.terminalBridge.setSelectionMode(next)
-    }
-
-    func exitSelectMode() {
-        guard isSelectModeActive else { return }
-        isSelectModeActive = false
-        for session in sessions {
-            session.terminalBridge.setSelectionMode(false)
-        }
     }
 
     func insertSnippet(_ snippet: QuickSnippetModel, runImmediately: Bool) {
@@ -781,7 +760,6 @@ final class PocketshellWorkspaceStore {
     // MARK: - Voice & Media
 
     func prepareForVoiceDictation() {
-        exitSelectMode()
         activeSession?.terminalBridge.dismissKeyboard()
         isKeyboardVisible = false
         drawerPanel = .collapsed
@@ -955,8 +933,6 @@ final class PocketshellWorkspaceStore {
         voiceStateMachine.dismissError()
         isMediaIntakePresented = false
         isNewTabHostPickerPresented = false
-        copySheetPayload = nil
-        exitSelectMode()
         isKeyboardVisible = false
         pendingURL = nil
         drawerPanel = .collapsed

@@ -136,13 +136,13 @@ public struct SettingsView: View {
         } header: {
             sectionHeader("RADIAL CONTROL DIAL")
         } footer: {
-            Text("Choose which action appears in the customizable slot of the bottom-right ⌘ dial (Copy Screen, Select Mode, Arrow Pad, Tmux, or Snippets).")
+            Text("Choose which action appears in the customizable slot of the bottom-right ⌘ dial (Tmux, Snippets, Paste, or Arrow Pad).")
                 .font(ObsidianTheme.captionFont)
                 .foregroundStyle(ObsidianTheme.textMuted)
         }
     }
 
-    // MARK: - Hold-Screen Arrow Trackpad & Copy Zones Section
+    // MARK: - Hold-on-Screen Zones & Arrows Section
 
     private var trackpadSection: some View {
         let holdBinding = Binding<Double>(
@@ -206,7 +206,7 @@ public struct SettingsView: View {
         } header: {
             sectionHeader("HOLD-ON-SCREEN ZONES & ARROWS")
         } footer: {
-            Text("Hold inside the Arrow zone to drag ↑ ↓ ← → arrow keys; hold in the Copy zone to open the native 1-finger selectable Copy Screen sheet.")
+            Text("Hold inside the Arrow zone to drag ↑ ↓ ← → arrow keys; hold outside it anywhere on the terminal to select text inline with native iOS drag handles and Copy.")
                 .font(ObsidianTheme.captionFont)
                 .foregroundStyle(ObsidianTheme.textMuted)
         }

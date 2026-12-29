@@ -261,7 +261,7 @@ final class KeychainHostStoreTests: XCTestCase {
         XCTAssertEqual(seededSecond, seededFirst)
     }
 
-    func testFontPreferencesClampingFamilyPersistenceAndTextUnwrapping() throws {
+    func testFontPreferencesClampingAndFamilyPersistence() throws {
         let suiteName = "pocketshell.tests.\(UUID().uuidString)"
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -280,16 +280,5 @@ final class KeychainHostStoreTests: XCTestCase {
 
         TerminalFontPreferences.saveFontFamily(.sfMono, to: defaults)
         XCTAssertEqual(TerminalFontPreferences.loadFontFamily(from: defaults), .sfMono)
-
-        let unwrapped = TerminalTextExtractor.unwrapLines([
-            TerminalTextExtractor.LineRow(text: "user@dev:~$ git status   ", isWrapped: false),
-            TerminalTextExtractor.LineRow(text: "https://example.com/very/long/", isWrapped: false),
-            TerminalTextExtractor.LineRow(text: "wrapped/path   ", isWrapped: true),
-            TerminalTextExtractor.LineRow(text: "                         ", isWrapped: false)
-        ])
-        XCTAssertEqual(
-            unwrapped,
-            "user@dev:~$ git status\nhttps://example.com/very/long/wrapped/path"
-        )
     }
 }

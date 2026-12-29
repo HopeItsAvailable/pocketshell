@@ -767,4 +767,153 @@ final class SessionLifecycleTests: XCTestCase {
 
         XCTAssertEqual(controller.state, .disconnected)
     }
+
+    // MARK: - Issue #13: NetworkWakePreflight & Transient Reconnect Retry
+
+    func testNetworkWakePreflightPrefersResolvedIPv4WhileTOFUStaysKeyedByLogicalHostname() async throws {
+        struct TransientNetworkError: Error, Sendable {}
+
+        let recordedProbes = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let recordedConnectHosts = OSAllocatedUnfairLock<[String]>(initialState: [])
+
+        let connectedHost = try await NetworkWakePreflight.connectWithWakeAndRetry(
+            hostname: "dev-box.tail-demo.ts.net",
+            port: 2222,
+            timeout: .milliseconds(250),
+            retryDelay: .zero,
+            probe: { hostname, port, _ in
+                recordedProbes.withLock { $0.append("\(hostname):\(port)") }
+                return NetworkWakePreflightResult(resolvedHost: "100.64.42.7", didReachReady: true)
+            },
+            connect: { connectHost, connectPort in
+                recordedConnectHosts.withLock { $0.append("\(connectHost):\(connectPort)") }
+                return connectHost
+            }
+        )
+
+        XCTAssertEqual(connectedHost, "100.64.42.7")
+        XCTAssertEqual(recordedProbes.withLock { $0 }, ["dev-box.tail-demo.ts.net:2222"])
+        XCTAssertEqual(recordedConnectHosts.withLock { $0 }, ["100.64.42.7:2222"])
+
+        // Verify TOFU known_hosts storage remains keyed by logical `profile.hostname`, never the resolved IP.
+        let backend = InMemoryKeychainBackend()
+        let knownHosts = KeychainKnownHostsStore(backend: backend)
+        let verifier = TOFUHostKeyVerifier(store: knownHosts) { _ in .trustAndSave }
+        try await verifier.verify(
+            hostname: "dev-box.tail-demo.ts.net",
+            port: 2222,
+            algorithm: "ssh-ed25519",
+            publicKeyWireData: Data([1, 2, 3, 4])
+        )
+        XCTAssertNotNil(try knownHosts.loadHostKey(hostname: "dev-box.tail-demo.ts.net", port: 2222))
+        XCTAssertNil(try knownHosts.loadHostKey(hostname: "100.64.42.7", port: 2222))
+
+        // Probe timeout / nil IP falls back cleanly to original logical hostname.
+        let fallbackHosts = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let fallbackResult = try await NetworkWakePreflight.connectWithWakeAndRetry(
+            hostname: "dev-box.tail-demo.ts.net",
+            port: 2222,
+            timeout: .milliseconds(50),
+            retryDelay: .zero,
+            probe: { _, _, _ in
+                NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false)
+            },
+            connect: { connectHost, _ in
+                fallbackHosts.withLock { $0.append(connectHost) }
+                return connectHost
+            }
+        )
+        XCTAssertEqual(fallbackResult, "dev-box.tail-demo.ts.net")
+        XCTAssertEqual(fallbackHosts.withLock { $0 }, ["dev-box.tail-demo.ts.net"])
+
+        // Single clean retry on transient failure re-runs wake probe and succeeds on attempt 2.
+        let probeCalls = OSAllocatedUnfairLock<Int>(initialState: 0)
+        let connectAttempts = OSAllocatedUnfairLock<[String]>(initialState: [])
+        let retriedResult = try await NetworkWakePreflight.connectWithWakeAndRetry(
+            hostname: "dev-box.tail-demo.ts.net",
+            port: 2222,
+            timeout: .milliseconds(50),
+            retryDelay: .milliseconds(10),
+            probe: { _, _, _ in
+                let call = probeCalls.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                if call == 1 {
+                    return NetworkWakePreflightResult(resolvedHost: nil, didReachReady: false)
+                }
+                return NetworkWakePreflightResult(resolvedHost: "100.64.42.9", didReachReady: true)
+            },
+            connect: { connectHost, _ in
+                let attempt = connectAttempts.withLock { list -> Int in
+                    list.append(connectHost)
+                    return list.count
+                }
+                if attempt == 1 {
+                    throw TransientNetworkError()
+                }
+                return connectHost
+            }
+        )
+
+        XCTAssertEqual(retriedResult, "100.64.42.9")
+        XCTAssertEqual(probeCalls.withLock { $0 }, 2)
+        XCTAssertEqual(
+            connectAttempts.withLock { $0 },
+            ["dev-box.tail-demo.ts.net", "100.64.42.9"]
+        )
+    }
+
+    func testNetworkWakePreflightDoesNotRetryNonRetryableErrorsOrCancellationAndFormatsIPs() async throws {
+        // Non-retryable errors must never trigger a second wake probe or connect attempt.
+        let nonRetryableErrors: [Error] = [
+            CancellationError(),
+            HostKeyVerificationError.untrustedUnknownHost(
+                hostname: "dev-box.ts.net",
+                port: 22,
+                fingerprintSHA256: "SHA256:abc"
+            ),
+            CitadelSSHError.missingCredential("none"),
+            SSHClientError.allAuthenticationOptionsFailed,
+            CitadelError.unauthorized
+        ]
+
+        for nonRetryable in nonRetryableErrors {
+            XCTAssertFalse(SSHConnectRetryPolicy.isRetryableConnectError(nonRetryable))
+            let attempts = OSAllocatedUnfairLock<Int>(initialState: 0)
+            do {
+                _ = try await NetworkWakePreflight.connectWithWakeAndRetry(
+                    hostname: "dev-box.ts.net",
+                    port: 22,
+                    timeout: .milliseconds(50),
+                    retryDelay: .zero,
+                    probe: { _, _, _ in
+                        NetworkWakePreflightResult(resolvedHost: "100.64.1.10", didReachReady: true)
+                    },
+                    connect: { _, _ -> String in
+                        attempts.withLock { $0 += 1 }
+                        throw nonRetryable
+                    }
+                )
+                XCTFail("Expected non-retryable error to be thrown")
+            } catch {
+                XCTAssertEqual(attempts.withLock { $0 }, 1)
+            }
+        }
+
+        // Pure IPv4/IPv6 formatting & effectiveConnectHost fallback checks.
+        XCTAssertEqual(NetworkWakePreflight.formatIPv4(bytes: Data([100, 64, 1, 42])), "100.64.1.42")
+        XCTAssertNil(NetworkWakePreflight.formatIPv4(bytes: Data([100, 64, 1])))
+
+        let tailscaleV6Bytes = Data([
+            0xfd, 0x7a, 0x11, 0x5c, 0xa1, 0xe0, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x02
+        ])
+        XCTAssertEqual(NetworkWakePreflight.formatIPv6(bytes: tailscaleV6Bytes), "fd7a:115c:a1e0::1:2")
+        XCTAssertEqual(
+            NetworkWakePreflightResult(resolvedHost: "   ", didReachReady: true)
+                .effectiveConnectHost(fallbackHostname: "host.ts.net"),
+            "host.ts.net"
+        )
+    }
 }
