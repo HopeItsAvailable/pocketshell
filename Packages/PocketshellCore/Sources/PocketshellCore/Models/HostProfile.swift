@@ -1,6 +1,6 @@
 import Foundation
 
-/// Saved SSH host connection profile and Tailscale/WSL2 presets.
+/// Saved SSH host connection profile and starter Tailscale/SSH presets.
 public struct HostProfile: Identifiable, Codable, Hashable, Sendable {
     public var id: UUID
     public var name: String
@@ -45,65 +45,21 @@ public struct HostProfile: Identifiable, Codable, Hashable, Sendable {
         "\(username)@\(hostname):\(port)"
     }
 
-    // MARK: - Built-in Tailscale + WSL2 / macOS Presets
+    // MARK: - Generic Starter Presets
 
-    /// Primary direct WSL2 SSH preset (`cisco@windows-20:2222`, startup `fm`, native Linux SFTP).
-    public static func windows20WSL2Preset(
+    /// Generic Linux/macOS SSH starter preset (`user@your-tailscale-host.ts.net:22`).
+    public static func linuxDevBoxPreset(
         id: UUID = UUID(),
-        authMethod: AuthMethod = .generatedEd25519(keyID: "preset-windows-20-wsl2")
+        authMethod: AuthMethod = .generatedEd25519(keyID: "preset-dev-box-linux")
     ) -> HostProfile {
         HostProfile(
             id: id,
-            name: "windows-20 (WSL2)",
-            hostname: "windows-20",
-            port: 2222,
-            username: "cisco",
-            authMethod: authMethod,
-            startupCommand: "fm",
-            remoteUploadDirectory: "/home/cisco/.term-uploads",
-            pathRewriteRule: nil,
-            themeID: TerminalThemePalette.obsidianMint.id,
-            autoReconnect: true
-        )
-    }
-
-    /// Windows OpenSSH fallback (`Cisco@windows-20:22`, SFTP upload to Windows path with `/mnt/c` PTY rewrite).
-    public static func windows20OpenSSHPreset(
-        id: UUID = UUID(),
-        authMethod: AuthMethod = .generatedEd25519(keyID: "preset-windows-20-winssh")
-    ) -> HostProfile {
-        HostProfile(
-            id: id,
-            name: "windows-20 (WinSSH)",
-            hostname: "windows-20",
+            name: "dev-box (Linux SSH)",
+            hostname: "your-tailscale-host.ts.net",
             port: 22,
-            username: "Cisco",
+            username: "user",
             authMethod: authMethod,
-            startupCommand: nil,
-            remoteUploadDirectory: "C:/Users/HaMik/.term-uploads",
-            pathRewriteRule: PathRewriteRule(
-                sftpPrefix: "C:/Users/HaMik/",
-                ptyPrefix: "/mnt/c/Users/HaMik/"
-            ),
-            themeID: TerminalThemePalette.obsidianMint.id,
-            autoReconnect: true
-        )
-    }
-
-    /// macOS build/dev host preset (`macbook-20:22`).
-    public static func macbook20Preset(
-        id: UUID = UUID(),
-        username: String = "cisco",
-        authMethod: AuthMethod = .generatedEd25519(keyID: "preset-macbook-20")
-    ) -> HostProfile {
-        HostProfile(
-            id: id,
-            name: "macbook-20",
-            hostname: "macbook-20",
-            port: 22,
-            username: username,
-            authMethod: authMethod,
-            startupCommand: nil,
+            startupCommand: "tmux attach || tmux",
             remoteUploadDirectory: "~/.term-uploads",
             pathRewriteRule: nil,
             themeID: TerminalThemePalette.obsidianMint.id,
@@ -111,12 +67,34 @@ public struct HostProfile: Identifiable, Codable, Hashable, Sendable {
         )
     }
 
-    /// Ordered default preset list seeded on first launch.
+    /// Generic Windows OpenSSH + WSL2 path-rewrite starter preset (`user@your-workstation.ts.net:22`).
+    public static func windowsWorkstationPreset(
+        id: UUID = UUID(),
+        authMethod: AuthMethod = .generatedEd25519(keyID: "preset-workstation-winssh")
+    ) -> HostProfile {
+        HostProfile(
+            id: id,
+            name: "workstation (Windows SSH)",
+            hostname: "your-workstation.ts.net",
+            port: 22,
+            username: "user",
+            authMethod: authMethod,
+            startupCommand: nil,
+            remoteUploadDirectory: "C:/Users/user/.term-uploads",
+            pathRewriteRule: PathRewriteRule(
+                sftpPrefix: "C:/Users/user/",
+                ptyPrefix: "/mnt/c/Users/user/"
+            ),
+            themeID: TerminalThemePalette.obsidianMint.id,
+            autoReconnect: true
+        )
+    }
+
+    /// Ordered default example preset list seeded on first launch.
     public static func defaultPresets() -> [HostProfile] {
         [
-            windows20WSL2Preset(),
-            windows20OpenSSHPreset(),
-            macbook20Preset()
+            linuxDevBoxPreset(),
+            windowsWorkstationPreset()
         ]
     }
 }

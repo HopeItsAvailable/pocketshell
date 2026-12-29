@@ -141,6 +141,28 @@ private actor MockSpeechBackend: SpeechRecognitionBackendProtocol {
     }
 }
 
+private actor MockBatchBackend: SpeechRecognitionBackendProtocol {
+    private var handler: (@Sendable (SpeechBackendEvent) -> Void)?
+    nonisolated var supportsLivePartialTranscripts: Bool { false }
+
+    func requestPermissions() async -> VoicePermissionStatus { .authorized }
+
+    func startRecognition(onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void) async throws {
+        handler = onEvent
+    }
+
+    func stopRecognition() async {
+        let current = handler
+        handler = nil
+        current?(.finalTranscript("git rebase main"))
+        current?(.ended)
+    }
+
+    func cancelRecognition() async {
+        handler = nil
+    }
+}
+
 @MainActor
 final class VoiceSessionStateMachineTests: XCTestCase {
     func testMicrophonePermissionDeniedSurfacesErrorWithoutStartingRecognition() async {
@@ -606,6 +628,123 @@ final class VoiceSessionStateMachineTests: XCTestCase {
         let engine = AppleSpeechVoiceEngine(locale: Locale(identifier: "en_US"))
         await engine.stopRecognition()
         await engine.cancelRecognition()
+    }
+
+    // MARK: - Issue #7: Pause-Safe Accumulation, Pause/Resume & Auto-Send After Pause Delay
+
+    func testPostPauseRecognizerResetAndEmptyPartialAccumulateInsteadOfWiping() async {
+        let backend = MockSpeechBackend()
+        let machine = VoiceSessionStateMachine(backend: backend, haptics: NoOpVoiceHaptics())
+
+        await machine.startListening()
+
+        // Segment 1
+        await backend.emit(.partialTranscript("check the pull request and run tests"))
+        await waitUntil { machine.transcript == "check the pull request and run tests" }
+
+        // Recognizer emits an empty reset partial during a brief pause -> prior words MUST NOT wipe!
+        await backend.emit(.partialTranscript(""))
+        try? await Task.sleep(nanoseconds: 15_000_000)
+        XCTAssertEqual(machine.transcript, "check the pull request and run tests")
+
+        // User resumes speaking -> Segment 2 appends seamlessly after Segment 1
+        await backend.emit(.partialTranscript("then deploy to staging"))
+        await waitUntil { machine.transcript == "check the pull request and run tests then deploy to staging" }
+
+        // Recognizer abruptly resets without emitting empty first -> Segment 2 committed, Segment 3 appends!
+        await backend.emit(.partialTranscript("after verifying CI"))
+        await waitUntil {
+            machine.transcript == "check the pull request and run tests then deploy to staging after verifying CI"
+        }
+
+        let committed = machine.commitInsertOnly()
+        XCTAssertEqual(
+            committed,
+            VoiceCommitEvent(
+                text: "check the pull request and run tests then deploy to staging after verifying CI",
+                sendEnter: false
+            )
+        )
+    }
+
+    func testExplicitPauseAndResumePreservesAccumulatedTranscriptAcrossMicCycles() async {
+        let backend = MockSpeechBackend()
+        let machine = VoiceSessionStateMachine(backend: backend, haptics: NoOpVoiceHaptics())
+
+        await machine.startListening()
+        machine.updatePartial("first sentence")
+        XCTAssertEqual(machine.transcript, "first sentence")
+
+        // Pause releases mic while keeping transcript intact
+        machine.pauseListening()
+        XCTAssertEqual(machine.state, .paused)
+        XCTAssertEqual(machine.transcript, "first sentence")
+        await waitUntil { await backend.stopCallCount == 1 }
+
+        // Resume restarts backend and appends new speech after prior segments
+        await machine.resumeListening()
+        XCTAssertEqual(machine.state, .listening)
+        XCTAssertEqual(machine.transcript, "first sentence")
+        let startsAfterResume = await backend.startCallCount
+        XCTAssertEqual(startsAfterResume, 2)
+
+        machine.updatePartial("second sentence")
+        XCTAssertEqual(machine.transcript, "first sentence second sentence")
+
+        let event = machine.commitInsertAndEnter()
+        XCTAssertEqual(event, VoiceCommitEvent(text: "first sentence second sentence", sendEnter: true))
+    }
+
+    func testAutoSendAfterPauseDelayOffByDefaultAndCommitsWhenEnabled() async {
+        var committed: [VoiceCommitEvent] = []
+        let machine = VoiceSessionStateMachine(
+            haptics: NoOpVoiceHaptics(),
+            autoEnterEnabled: true,
+            autoSendAfterPauseEnabled: false,
+            autoSendPauseDelaySeconds: 0.08,
+            onCommit: { committed.append($0) }
+        )
+
+        // OFF by default -> never auto-commits
+        await machine.startListening()
+        machine.updatePartial("git status")
+        try? await Task.sleep(nanoseconds: 140_000_000)
+        XCTAssertTrue(committed.isEmpty)
+        XCTAssertEqual(machine.state, .listening)
+
+        // Turning ON auto-send schedules commit after configured pause delay
+        machine.autoSendAfterPauseEnabled = true
+        await waitUntil { committed.count == 1 }
+        XCTAssertEqual(committed, [VoiceCommitEvent(text: "git status", sendEnter: true)])
+        XCTAssertEqual(machine.state, .idle)
+
+        // Respects autoEnterEnabled == false as well
+        machine.autoEnterEnabled = false
+        await machine.startListening()
+        machine.updatePartial("git diff")
+        await waitUntil { committed.count == 2 }
+        XCTAssertEqual(committed.last, VoiceCommitEvent(text: "git diff", sendEnter: false))
+    }
+
+    func testBatchWhisperBackendDefersCommitUntilTranscriptionCompletes() async {
+        let batchBackend = MockBatchBackend()
+        var committed: [VoiceCommitEvent] = []
+        let machine = VoiceSessionStateMachine(
+            backend: batchBackend,
+            haptics: NoOpVoiceHaptics(),
+            onCommit: { committed.append($0) }
+        )
+
+        await machine.startListening()
+        XCTAssertEqual(machine.state, .listening)
+        XCTAssertTrue(machine.canCommitNow)
+
+        // Tapping ↵ while Whisper is recording transitions to .transcribing then commits automatically
+        let immediate = machine.commitInsertAndEnter()
+        XCTAssertNil(immediate)
+        await waitUntil { committed.count == 1 }
+        XCTAssertEqual(committed, [VoiceCommitEvent(text: "git rebase main", sendEnter: true)])
+        XCTAssertEqual(machine.state, .idle)
     }
 
     private func waitUntil(

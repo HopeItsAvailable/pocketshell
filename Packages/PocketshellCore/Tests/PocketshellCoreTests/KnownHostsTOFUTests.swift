@@ -82,7 +82,7 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         do {
             try await verifier.verify(
-                hostname: "windows-20",
+                hostname: "dev-box",
                 port: 2222,
                 algorithm: "ssh-ed25519",
                 publicKeyWireData: hostKey.wireData
@@ -92,14 +92,14 @@ final class KnownHostsTOFUTests: XCTestCase {
             XCTAssertEqual(
                 error,
                 .untrustedUnknownHost(
-                    hostname: "windows-20",
+                    hostname: "dev-box",
                     port: 2222,
                     fingerprintSHA256: hostKey.expectedFingerprint
                 )
             )
         }
 
-        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222))
     }
 
     func testUnknownHostRejectDoesNotPersistKey() async throws {
@@ -114,7 +114,7 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         do {
             try await verifier.verify(
-                hostname: "windows-20",
+                hostname: "dev-box",
                 port: 2222,
                 algorithm: "ssh-ed25519",
                 publicKeyWireData: hostKey.wireData
@@ -124,7 +124,7 @@ final class KnownHostsTOFUTests: XCTestCase {
             XCTAssertEqual(
                 error,
                 .untrustedUnknownHost(
-                    hostname: "windows-20",
+                    hostname: "dev-box",
                     port: 2222,
                     fingerprintSHA256: hostKey.expectedFingerprint
                 )
@@ -136,7 +136,7 @@ final class KnownHostsTOFUTests: XCTestCase {
         XCTAssertEqual(challenges.first?.kind, .unknownHost)
         XCTAssertEqual(challenges.first?.algorithm, "ssh-ed25519")
         XCTAssertEqual(challenges.first?.fingerprintSHA256, hostKey.expectedFingerprint)
-        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222))
     }
 
     func testUnknownHostAcceptPersistsAndSubsequentConnectPassesSilently() async throws {
@@ -151,21 +151,21 @@ final class KnownHostsTOFUTests: XCTestCase {
         }
 
         try await verifier.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: hostKey.wireData
         )
         XCTAssertEqual(promptCount.withLock { $0 }, 1)
 
-        let saved = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
-        XCTAssertEqual(saved.hostKeyIdentifier, "windows-20:2222")
+        let saved = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222))
+        XCTAssertEqual(saved.hostKeyIdentifier, "dev-box:2222")
         XCTAssertEqual(saved.algorithm, "ssh-ed25519")
         XCTAssertEqual(saved.publicKeyWireData, hostKey.wireData)
         XCTAssertEqual(saved.fingerprintSHA256, hostKey.expectedFingerprint)
 
         try await verifier.verify(
-            hostname: " WINDOWS-20 ",
+            hostname: " DEV-BOX ",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: hostKey.wireData
@@ -180,7 +180,7 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         let initialVerifier = TOFUHostKeyVerifier(store: knownHostsStore) { _ in .trustAndSave }
         try await initialVerifier.verify(
-            hostname: "macbook-20",
+            hostname: "workstation",
             port: 22,
             algorithm: "ssh-ed25519",
             publicKeyWireData: originalKey.wireData
@@ -189,7 +189,7 @@ final class KnownHostsTOFUTests: XCTestCase {
         let noHandlerVerifier = TOFUHostKeyVerifier(store: knownHostsStore, challengeHandler: nil)
         do {
             try await noHandlerVerifier.verify(
-                hostname: "macbook-20",
+                hostname: "workstation",
                 port: 22,
                 algorithm: "ssh-ed25519",
                 publicKeyWireData: attackerKey.wireData
@@ -199,7 +199,7 @@ final class KnownHostsTOFUTests: XCTestCase {
             XCTAssertEqual(
                 error,
                 .hostKeyMismatch(
-                    hostname: "macbook-20",
+                    hostname: "workstation",
                     port: 22,
                     expectedFingerprintSHA256: originalKey.expectedFingerprint,
                     presentedFingerprintSHA256: attackerKey.expectedFingerprint
@@ -215,7 +215,7 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         do {
             try await rejectingVerifier.verify(
-                hostname: "macbook-20",
+                hostname: "workstation",
                 port: 22,
                 algorithm: "ssh-ed25519",
                 publicKeyWireData: attackerKey.wireData
@@ -225,7 +225,7 @@ final class KnownHostsTOFUTests: XCTestCase {
             XCTAssertEqual(
                 error,
                 .hostKeyMismatch(
-                    hostname: "macbook-20",
+                    hostname: "workstation",
                     port: 22,
                     expectedFingerprintSHA256: originalKey.expectedFingerprint,
                     presentedFingerprintSHA256: attackerKey.expectedFingerprint
@@ -244,7 +244,7 @@ final class KnownHostsTOFUTests: XCTestCase {
         )
         XCTAssertEqual(challenge.fingerprintSHA256, attackerKey.expectedFingerprint)
 
-        let stillPinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "macbook-20", port: 22))
+        let stillPinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "workstation", port: 22))
         XCTAssertEqual(stillPinned.publicKeyWireData, originalKey.wireData)
     }
 
@@ -255,26 +255,26 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         let verifier = TOFUHostKeyVerifier(store: knownHostsStore) { _ in .trustAndSave }
         try await verifier.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: originalKey.wireData
         )
 
         try await verifier.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: rotatedKey.wireData
         )
 
-        let pinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+        let pinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222))
         XCTAssertEqual(pinned.publicKeyWireData, rotatedKey.wireData)
         XCTAssertEqual(pinned.fingerprintSHA256, rotatedKey.expectedFingerprint)
 
         let silentVerifier = TOFUHostKeyVerifier(store: knownHostsStore, challengeHandler: nil)
         try await silentVerifier.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: rotatedKey.wireData
@@ -289,13 +289,13 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         let verifier = TOFUHostKeyVerifier(store: knownHostsStore) { _ in .trustAndSave }
         try await verifier.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: wslKey.wireData
         )
         try await verifier.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 22,
             algorithm: "ssh-ed25519",
             publicKeyWireData: winKey.wireData
@@ -309,11 +309,11 @@ final class KnownHostsTOFUTests: XCTestCase {
 
         XCTAssertEqual(KeychainKnownHostsStore.accountKey(hostname: "::1", port: 22), "[::1]:22")
         XCTAssertEqual(
-            try knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222)?.publicKeyWireData,
+            try knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222)?.publicKeyWireData,
             wslKey.wireData
         )
         XCTAssertEqual(
-            try knownHostsStore.loadHostKey(hostname: "windows-20", port: 22)?.publicKeyWireData,
+            try knownHostsStore.loadHostKey(hostname: "dev-box", port: 22)?.publicKeyWireData,
             winKey.wireData
         )
         XCTAssertEqual(
@@ -333,7 +333,7 @@ final class KnownHostsTOFUTests: XCTestCase {
         }
         let unknownTask = Task {
             try await unknownVerifier.verify(
-                hostname: "windows-20",
+                hostname: "dev-box",
                 port: 2222,
                 algorithm: "ssh-ed25519",
                 publicKeyWireData: firstKey.wireData
@@ -348,11 +348,11 @@ final class KnownHostsTOFUTests: XCTestCase {
             XCTFail("Expected CancellationError for cancelled unknown-host verification")
         } catch is CancellationError {
         }
-        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+        XCTAssertNil(try knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222))
 
         let trustOnce = TOFUHostKeyVerifier(store: knownHostsStore) { _ in .trustAndSave }
         try await trustOnce.verify(
-            hostname: "windows-20",
+            hostname: "dev-box",
             port: 2222,
             algorithm: "ssh-ed25519",
             publicKeyWireData: firstKey.wireData
@@ -364,7 +364,7 @@ final class KnownHostsTOFUTests: XCTestCase {
         }
         let mismatchTask = Task {
             try await mismatchVerifier.verify(
-                hostname: "windows-20",
+                hostname: "dev-box",
                 port: 2222,
                 algorithm: "ssh-ed25519",
                 publicKeyWireData: secondKey.wireData
@@ -379,7 +379,7 @@ final class KnownHostsTOFUTests: XCTestCase {
             XCTFail("Expected CancellationError for cancelled mismatch verification")
         } catch is CancellationError {
         }
-        let stillPinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "windows-20", port: 2222))
+        let stillPinned = try XCTUnwrap(knownHostsStore.loadHostKey(hostname: "dev-box", port: 2222))
         XCTAssertEqual(stillPinned.publicKeyWireData, firstKey.wireData)
     }
 

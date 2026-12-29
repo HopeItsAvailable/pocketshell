@@ -132,3 +132,24 @@ enum ThemeAdapter {
         }
     }
 }
+
+/// Maps `PocketshellUI.TerminalFontOption` to `PocketshellCore.TerminalFontFamily`.
+enum TerminalFontAdapter {
+    static func coreFamily(for option: TerminalFontOption) -> TerminalFontFamily {
+        switch option {
+        case .jetBrainsMonoNerd:
+            return .jetBrainsMonoNerd
+        case .sfMono:
+            return .sfMono
+        }
+    }
+
+    static func uiOption(for family: TerminalFontFamily) -> TerminalFontOption {
+        switch family {
+        case .jetBrainsMonoNerd:
+            return .jetBrainsMonoNerd
+        case .sfMono:
+            return .sfMono
+        }
+    }
+}

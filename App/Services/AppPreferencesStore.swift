@@ -37,6 +37,11 @@ final class AppPreferencesStore: @unchecked Sendable {
             TerminalFontPreferences.saveFontSize(settings.fontSize, to: userDefaults)
         }
 
+        TerminalFontPreferences.saveFontFamily(
+            TerminalFontAdapter.coreFamily(for: settings.terminalFont),
+            to: userDefaults
+        )
+
         return settings
     }
 
@@ -45,6 +50,10 @@ final class AppPreferencesStore: @unchecked Sendable {
             userDefaults.set(data, forKey: Self.settingsKey)
         }
         TerminalFontPreferences.saveFontSize(settings.fontSize, to: userDefaults)
+        TerminalFontPreferences.saveFontFamily(
+            TerminalFontAdapter.coreFamily(for: settings.terminalFont),
+            to: userDefaults
+        )
     }
 
     func loadSnippets() -> [QuickSnippetModel] {
@@ -102,5 +111,43 @@ final class ConfigurableVoiceHaptics: VoiceHapticsProtocol {
     func playError() {
         guard isEnabled else { return }
         base.playError()
+    }
+}
+
+/// Keychain-backed storage for optional OpenAI-compatible Whisper API keys (never stored in UserDefaults).
+final class VoiceAPIKeyStore: Sendable {
+    static let service = "com.pocketshell.voice"
+    static let whisperAPIKeyAccount = "whisper-api-key"
+
+    private let backend: any KeychainBackendProtocol
+
+    init(backend: any KeychainBackendProtocol = SecurityKeychainBackend()) {
+        self.backend = backend
+    }
+
+    func loadWhisperAPIKey() -> String? {
+        guard let data = try? backend.load(service: Self.service, account: Self.whisperAPIKeyAccount),
+              let key = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !key.isEmpty else {
+            return nil
+        }
+        return key
+    }
+
+    func saveWhisperAPIKey(_ key: String) throws {
+        let trimmed = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            try deleteWhisperAPIKey()
+            return
+        }
+        try backend.save(
+            Data(trimmed.utf8),
+            service: Self.service,
+            account: Self.whisperAPIKeyAccount
+        )
+    }
+
+    func deleteWhisperAPIKey() throws {
+        try backend.delete(service: Self.service, account: Self.whisperAPIKeyAccount)
     }
 }

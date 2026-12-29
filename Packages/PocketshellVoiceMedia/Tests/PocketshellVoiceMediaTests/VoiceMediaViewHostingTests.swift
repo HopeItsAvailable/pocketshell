@@ -189,10 +189,13 @@ final class VoiceMediaViewHostingTests: XCTestCase {
 
         let listeningDescriptors = capsuleView.accessibilityDescriptors
         let cancelDescriptor = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.cancel" })
+        let pauseDescriptor = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.pauseResume" })
         let disabledInsertOnly = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.insertOnly" })
         let disabledInsertEnter = try XCTUnwrap(listeningDescriptors.first { $0.identifier == "voice.capsule.insertAndEnter" })
         XCTAssertEqual(cancelDescriptor.label, "Cancel voice input")
         XCTAssertTrue(cancelDescriptor.isEnabled)
+        XCTAssertEqual(pauseDescriptor.label, "Pause voice input")
+        XCTAssertTrue(pauseDescriptor.isEnabled)
         XCTAssertEqual(disabledInsertOnly.label, "Insert transcript without Enter")
         XCTAssertFalse(disabledInsertOnly.isEnabled)
         XCTAssertEqual(disabledInsertEnter.label, "Insert transcript and press Enter")
@@ -401,7 +404,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         var injectedPaths: [String] = []
         let coordinator = MediaUploadCoordinator(
             transport: transport,
-            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/devuser/.term-uploads"),
             onInjectTerminalPath: { injectedPaths.append($0) }
         )
 
@@ -463,7 +466,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         let uploadedCount = await transport.uploadedFilenames.count
         XCTAssertEqual(uploadedCount, 1)
         XCTAssertEqual(injectedPaths.count, 1)
-        XCTAssertTrue(injectedPaths[0].hasPrefix("/home/cisco/.term-uploads/img-"))
+        XCTAssertTrue(injectedPaths[0].hasPrefix("/home/devuser/.term-uploads/img-"))
         XCTAssertTrue(injectedPaths[0].hasSuffix(".jpg "))
 
         // Selecting camera on a device without hardware camera (e.g. iOS Simulator) surfaces explicit failure without crashing.
@@ -492,7 +495,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         }
         let coordinator = MediaUploadCoordinator(
             transport: progressTransport,
-            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads")
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/devuser/.term-uploads")
         )
 
         let banner = UploadProgressBanner(coordinator: coordinator)
@@ -583,7 +586,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         var injectedPaths: [String] = []
         let coordinator = MediaUploadCoordinator(
             transport: batchTransport,
-            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/devuser/.term-uploads"),
             onInjectTerminalPath: { injectedPaths.append($0) }
         )
 
@@ -644,7 +647,7 @@ final class VoiceMediaViewHostingTests: XCTestCase {
         var partialInjected: [String] = []
         let partialCoordinator = MediaUploadCoordinator(
             transport: partialTransport,
-            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/devuser/.term-uploads"),
             onInjectTerminalPath: { partialInjected.append($0) }
         )
         let partialBanner = UploadProgressBanner(coordinator: partialCoordinator)

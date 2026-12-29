@@ -1,8 +1,12 @@
+import Foundation
 import Observation
 import PocketshellCore
 import PocketshellUI
 import PocketshellVoiceMedia
 import SwiftUI
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Root SwiftUI shell composing `PocketshellCore`, `PocketshellUI`, and `PocketshellVoiceMedia`
 /// via `PocketshellWorkspaceStore`.
@@ -90,10 +94,29 @@ struct AppShellView: View {
                     get: { store.settings },
                     set: { store.applyUpdatedSettings($0) }
                 ),
+                hasSavedWhisperAPIKey: store.hasSavedWhisperAPIKey,
+                onSaveWhisperAPIKey: { apiKey in
+                    store.saveWhisperAPIKey(apiKey)
+                },
+                onClearWhisperAPIKey: {
+                    store.clearWhisperAPIKey()
+                },
                 onDone: {
                     store.isSettingsPresented = false
                 }
             )
+        }
+        .sheet(item: $bindableStore.copySheetPayload) { payload in
+            TerminalCopySheetView(
+                payload: payload,
+                fontSize: store.settings.fontSize,
+                fontPostScriptName: store.settings.terminalFont.postScriptName,
+                onDone: {
+                    store.copySheetPayload = nil
+                }
+            )
+            .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
         }
         .sheet(isPresented: $bindableStore.isMediaIntakePresented) {
             if let activeSession = store.activeSession {
@@ -256,6 +279,7 @@ struct AppShellView: View {
             settings: store.settings,
             snippets: store.snippets,
             isVoiceOverlayPresented: store.isVoiceOverlayPresented,
+            isSelectModeActive: store.isSelectModeActive,
             keyEncoder: $bindableStore.keyEncoder,
             drawerPanel: $bindableStore.drawerPanel,
             isExtraKeysVisible: $bindableStore.isExtraKeysVisible,
@@ -290,6 +314,12 @@ struct AppShellView: View {
             onImageTap: {
                 store.presentMediaIntake()
             },
+            onRequestCopyScreen: {
+                store.presentCopyScreenSheet()
+            },
+            onExitSelectMode: {
+                store.exitSelectMode()
+            },
             onInsertSnippet: { snippet, runImmediately in
                 store.insertSnippet(snippet, runImmediately: runImmediately)
             },
@@ -314,6 +344,12 @@ struct AppShellView: View {
                 }
             }
         )
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+            store.handleSystemKeyboardVisibilityChange(true)
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            store.handleSystemKeyboardVisibilityChange(false)
+        }
         .overlay(alignment: .bottomLeading) {
             VoicePushToTalkButton(
                 stateMachine: store.voiceStateMachine,

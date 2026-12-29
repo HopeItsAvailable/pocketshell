@@ -27,48 +27,48 @@ final class SnippetAndHostModelTests: XCTestCase {
     }
 
     func testHostPresetGenerationAndValidation() {
-        let wslDraft = HostPreset.windows20WSL2.makeDraft(existingPublicKey: "ssh-ed25519 AAAATEST")
-        XCTAssertTrue(wslDraft.isValid)
-        XCTAssertEqual(wslDraft.hostname, "windows-20")
-        XCTAssertEqual(wslDraft.resolvedPort, 2222)
-        XCTAssertEqual(wslDraft.username, "cisco")
-        XCTAssertEqual(wslDraft.startupCommand, "fm")
+        let linuxDraft = HostPreset.linuxDevBox.makeDraft(existingPublicKey: "ssh-ed25519 AAAATEST")
+        XCTAssertTrue(linuxDraft.isValid)
+        XCTAssertEqual(linuxDraft.hostname, "your-tailscale-host.ts.net")
+        XCTAssertEqual(linuxDraft.resolvedPort, 22)
+        XCTAssertEqual(linuxDraft.username, "user")
+        XCTAssertEqual(linuxDraft.startupCommand, "tmux attach || tmux")
 
-        let wslCard = wslDraft.toHostCardModel()
-        XCTAssertEqual(wslCard.addressDisplay, "cisco@windows-20:2222")
-        XCTAssertEqual(wslCard.subtitleDisplay, "Key · fm")
-        XCTAssertEqual(wslCard.publicKey, "ssh-ed25519 AAAATEST")
+        let linuxCard = linuxDraft.toHostCardModel()
+        XCTAssertEqual(linuxCard.addressDisplay, "user@your-tailscale-host.ts.net:22")
+        XCTAssertEqual(linuxCard.subtitleDisplay, "Key · tmux")
+        XCTAssertEqual(linuxCard.publicKey, "ssh-ed25519 AAAATEST")
 
-        let winSSHDraft = HostPreset.windows20WinSSH.makeDraft()
+        let winSSHDraft = HostPreset.windowsOpenSSH.makeDraft()
         XCTAssertTrue(winSSHDraft.isValid)
         XCTAssertEqual(winSSHDraft.resolvedPort, 22)
-        XCTAssertEqual(winSSHDraft.username, "Cisco")
-        XCTAssertEqual(winSSHDraft.remoteUploadDirectory, "C:/Users/HaMik/.term-uploads")
-        XCTAssertEqual(winSSHDraft.sftpRewriteSourcePrefix, "C:/Users/HaMik")
-        XCTAssertEqual(winSSHDraft.sftpRewriteTargetPrefix, "/mnt/c/Users/HaMik")
-        XCTAssertEqual(winSSHDraft.toHostCardModel().addressDisplay, "Cisco@windows-20:22")
+        XCTAssertEqual(winSSHDraft.username, "user")
+        XCTAssertEqual(winSSHDraft.remoteUploadDirectory, "C:/Users/user/.term-uploads")
+        XCTAssertEqual(winSSHDraft.sftpRewriteSourcePrefix, "C:/Users/user")
+        XCTAssertEqual(winSSHDraft.sftpRewriteTargetPrefix, "/mnt/c/Users/user")
+        XCTAssertEqual(winSSHDraft.toHostCardModel().addressDisplay, "user@your-workstation.ts.net:22")
 
-        let macDraft = HostPreset.macbook20.makeDraft()
-        XCTAssertTrue(macDraft.isValid)
-        let macCard = macDraft.toHostCardModel()
-        XCTAssertEqual(macCard.addressDisplay, "cisco@macbook-20:22")
-        XCTAssertEqual(macCard.subtitleDisplay, "Key · Plain shell")
+        let wslDraft = HostPreset.windowsWSL2.makeDraft()
+        XCTAssertTrue(wslDraft.isValid)
+        let wslCard = wslDraft.toHostCardModel()
+        XCTAssertEqual(wslCard.addressDisplay, "user@your-workstation.ts.net:2222")
+        XCTAssertEqual(wslCard.subtitleDisplay, "Key · tmux")
 
         // Validation catches incomplete rewrite prefixes and bad ports
         var invalidRewrite = winSSHDraft
         invalidRewrite.sftpRewriteTargetPrefix = ""
         XCTAssertFalse(invalidRewrite.isValid)
 
-        var invalidPort = wslDraft
+        var invalidPort = linuxDraft
         invalidPort.portText = "99999"
         XCTAssertFalse(invalidPort.isValid)
     }
 
     func testHostDraftCredentialValidationForCreateAndEdit() {
         var newKeyDraft = HostDraft(
-            hostname: "windows-20",
+            hostname: "dev-box.ts.net",
             port: 2222,
-            username: "cisco",
+            username: "devuser",
             authKind: .importedKey
         )
         XCTAssertFalse(newKeyDraft.isValid)
@@ -79,9 +79,9 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertTrue(newKeyDraft.isValid)
 
         var newPasswordDraft = HostDraft(
-            hostname: "windows-20",
+            hostname: "dev-box.ts.net",
             port: 22,
-            username: "cisco",
+            username: "devuser",
             authKind: .password
         )
         XCTAssertFalse(newPasswordDraft.isValid)
@@ -92,9 +92,9 @@ final class SnippetAndHostModelTests: XCTestCase {
 
         let savedPasswordHost = HostCardModel(
             name: "win",
-            hostname: "windows-20",
+            hostname: "workstation.ts.net",
             port: 22,
-            username: "cisco",
+            username: "devuser",
             authKind: .password
         )
         var editPasswordDraft = savedPasswordHost.toDraft()
@@ -111,9 +111,9 @@ final class SnippetAndHostModelTests: XCTestCase {
 
         let savedKeyHost = HostCardModel(
             name: "wsl",
-            hostname: "windows-20",
+            hostname: "workstation.ts.net",
             port: 2222,
-            username: "cisco",
+            username: "devuser",
             authKind: .importedKey
         )
         let editKeyDraft = savedKeyHost.toDraft()
@@ -143,9 +143,9 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertEqual(payload?.isWrappedAcrossLines, true)
 
         // Single-line URL with port
-        let localPayload = URLConfirmationPayload(reconstructing: "http://windows-20:8080/status")
+        let localPayload = URLConfirmationPayload(reconstructing: "http://dev-box:8080/status")
         XCTAssertNotNil(localPayload)
-        XCTAssertEqual(localPayload?.hostDisplay, "windows-20:8080")
+        XCTAssertEqual(localPayload?.hostDisplay, "dev-box:8080")
         XCTAssertEqual(localPayload?.isWrappedAcrossLines, false)
         XCTAssertEqual(localPayload?.isBrowserOpenable, true)
 
@@ -171,8 +171,8 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertNil(URLConfirmationPayload(reconstructing: "file:///etc/passwd"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "javascript:alert(1)"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "error: connection refused"))
-        XCTAssertNil(URLConfirmationPayload(reconstructing: "C:/Users/HaMik/file.txt"))
-        XCTAssertNil(URLConfirmationPayload(reconstructing: "windows-20:8080/status"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "C:/Users/alice/file.txt"))
+        XCTAssertNil(URLConfirmationPayload(reconstructing: "dev-box:8080/status"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "https://"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "https:///only-path"))
         XCTAssertNil(URLConfirmationPayload(reconstructing: "https://example.com/has spaces"))
@@ -183,12 +183,20 @@ final class SnippetAndHostModelTests: XCTestCase {
         XCTAssertFalse(telPayload.isBrowserOpenable)
     }
 
-    func testSettingsModelDefaultsAndClamping() {
+    func testSettingsModelDefaultsClampingAndLegacyDecoding() throws {
         let defaults = PocketshellSettingsModel()
+        XCTAssertEqual(defaults.terminalFont, .jetBrainsMonoNerd)
+        XCTAssertEqual(defaults.dialCustomSlot, .copyScreen)
+        XCTAssertTrue(defaults.holdArrowEnabled)
+        XCTAssertEqual(defaults.holdArrowZone, .rightHalf)
         XCTAssertEqual(defaults.trackpadHoldMilliseconds, 250)
         XCTAssertEqual(defaults.trackpadHoldDurationSeconds, 0.25, accuracy: 0.0001)
         XCTAssertEqual(defaults.trackpadStepPoints, 28.0)
         XCTAssertFalse(defaults.voiceAutoEnter)
+        XCTAssertFalse(defaults.voiceAutoSendAfterPause)
+        XCTAssertEqual(defaults.voiceAutoSendDelaySeconds, 2.5, accuracy: 0.0001)
+        XCTAssertEqual(defaults.voiceEngine, .appleOnDevice)
+        XCTAssertEqual(defaults.whisperModel, PocketshellSettingsModel.defaultWhisperModel)
         XCTAssertEqual(defaults.jpegQuality, 0.85, accuracy: 0.0001)
         XCTAssertEqual(defaults.maxImageDimensionPx, 2048)
         XCTAssertTrue(defaults.autoReconnect)
@@ -197,11 +205,43 @@ final class SnippetAndHostModelTests: XCTestCase {
             fontSize: 99,
             trackpadHoldMilliseconds: 10,
             trackpadStepPoints: 200,
+            voiceAutoSendDelaySeconds: 99,
             jpegQuality: 0.1
         )
         XCTAssertEqual(clamped.fontSize, 24.0)
         XCTAssertEqual(clamped.trackpadHoldMilliseconds, 120)
         XCTAssertEqual(clamped.trackpadStepPoints, 60.0)
+        XCTAssertEqual(clamped.voiceAutoSendDelaySeconds, 8.0, accuracy: 0.0001)
         XCTAssertEqual(clamped.jpegQuality, 0.40, accuracy: 0.0001)
+
+        // Legacy v1 settings JSON missing new keys decodes cleanly with safe defaults.
+        let legacyJSON = """
+        {
+          "fontSize": 16,
+          "trackpadHoldMilliseconds": 300,
+          "trackpadStepPoints": 24,
+          "voiceAutoEnter": true,
+          "jpegQuality": 0.9,
+          "maxImageDimensionPx": 1536,
+          "autoReconnect": false,
+          "hapticsEnabled": true,
+          "defaultThemeID": "dracula"
+        }
+        """
+        let decoded = try JSONDecoder().decode(PocketshellSettingsModel.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decoded.fontSize, 16)
+        XCTAssertEqual(decoded.voiceAutoEnter, true)
+        XCTAssertEqual(decoded.terminalFont, .jetBrainsMonoNerd)
+        XCTAssertEqual(decoded.dialCustomSlot, .copyScreen)
+        XCTAssertEqual(decoded.holdArrowZone, .rightHalf)
+        XCTAssertFalse(decoded.voiceAutoSendAfterPause)
+        XCTAssertEqual(decoded.voiceEngine, .appleOnDevice)
+
+        let cleared = PocketshellSettingsModel(
+            whisperEndpointURL: "",
+            whisperModel: "  "
+        )
+        XCTAssertEqual(cleared.whisperEndpointURL, "")
+        XCTAssertEqual(cleared.whisperModel, "  ")
     }
 }

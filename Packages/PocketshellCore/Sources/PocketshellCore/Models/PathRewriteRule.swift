@@ -2,8 +2,8 @@ import Foundation
 
 /// Translates an SFTP remote path prefix into the corresponding shell/PTY path prefix.
 ///
-/// Primary use case: uploading via Windows OpenSSH SFTP (`C:/Users/HaMik/...`) while the
-/// interactive terminal runs inside WSL2 Ubuntu (`/mnt/c/Users/HaMik/...`).
+/// Primary use case: uploading via Windows OpenSSH SFTP (`C:/Users/user/...`) while the
+/// interactive terminal runs inside WSL2 Ubuntu (`/mnt/c/Users/user/...`).
 public struct PathRewriteRule: Codable, Hashable, Sendable {
     public var sftpPrefix: String
     public var ptyPrefix: String

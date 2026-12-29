@@ -129,4 +129,38 @@ final class CommandDialStateMachineTests: XCTestCase {
         XCTAssertEqual(dial.commitHighlighted(), .openSnippets)
         XCTAssertFalse(dial.isOpen)
     }
+
+    func testCustomizableDialSlotSupportsCopyScreenSelectModeArrowPadTmuxAndSnippets() {
+        // Copy Screen (default setting)
+        var copyDial = CommandDialStateMachine(rootNodes: CommandDialNode.rootNodes(customSlot: .copyScreen))
+        copyDial.open()
+        XCTAssertEqual(copyDial.select(nodeID: "custom.copy_screen"), .copyScreen)
+        XCTAssertFalse(copyDial.isOpen)
+
+        // Select Mode
+        var selectDial = CommandDialStateMachine(rootNodes: CommandDialNode.rootNodes(customSlot: .selectMode))
+        selectDial.open()
+        XCTAssertEqual(selectDial.select(nodeID: "custom.select_mode"), .toggleSelectMode)
+        XCTAssertFalse(selectDial.isOpen)
+
+        // Arrow Pad submenu emits ANSI arrow sequences
+        var arrowDial = CommandDialStateMachine(rootNodes: CommandDialNode.rootNodes(customSlot: .arrowPad))
+        arrowDial.open()
+        XCTAssertNil(arrowDial.select(nodeID: "custom.arrow_pad"))
+        XCTAssertEqual(arrowDial.depth, 2)
+        let upAction = arrowDial.select(nodeID: "custom.arrow_pad.up")
+        XCTAssertEqual(upAction, .sendKey(.arrowUp))
+        XCTAssertEqual(upAction?.terminalSequence, "\u{1B}[A")
+
+        // Tmux remains selectable anytime
+        var tmuxDial = CommandDialStateMachine(rootNodes: CommandDialNode.rootNodes(customSlot: .tmux))
+        tmuxDial.open()
+        XCTAssertNil(tmuxDial.select(nodeID: "tmux"))
+        XCTAssertEqual(tmuxDial.select(nodeID: "tmux.detach"), .tmux(.detach))
+
+        // Snippets direct shortcut
+        var snippetsDial = CommandDialStateMachine(rootNodes: CommandDialNode.rootNodes(customSlot: .snippets))
+        snippetsDial.open()
+        XCTAssertEqual(snippetsDial.select(nodeID: "custom.snippets"), .openSnippets)
+    }
 }

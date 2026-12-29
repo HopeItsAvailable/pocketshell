@@ -25,11 +25,11 @@ private actor RecordingMockTransport: MediaUploadTransport {
 
     private(set) var requests: [Request] = []
     var progressSteps: [Double] = [0.25, 0.75, 1.0]
-    var remotePathPrefix: String = "C:/Users/HaMik/.term-uploads"
+    var remotePathPrefix: String = "C:/Users/alice/.term-uploads"
     var failureError: (any Error)?
 
     func configure(
-        remotePathPrefix: String = "C:/Users/HaMik/.term-uploads",
+        remotePathPrefix: String = "C:/Users/alice/.term-uploads",
         progressSteps: [Double] = [0.25, 0.75, 1.0],
         failureError: (any Error)? = nil
     ) {
@@ -87,18 +87,18 @@ final class MediaUploadCoordinatorTests: XCTestCase {
     func testFullPipelineConvertsUploadsRewritesAndInjectsEscapedPath() async throws {
         let transport = RecordingMockTransport()
         await transport.configure(
-            remotePathPrefix: #"C:\Users\HaMik\.term-uploads"#,
+            remotePathPrefix: #"C:\Users\alice\.term-uploads"#,
             progressSteps: [0.25, 0.75, 1.0],
             failureError: nil
         )
 
         var injectedPaths: [String] = []
         let config = MediaUploadConfiguration(
-            remoteDirectory: "C:/Users/HaMik/.term-uploads",
+            remoteDirectory: "C:/Users/alice/.term-uploads",
             conversionOptions: JPEGConversionOptions(quality: 0.85, maxDimension: 1024),
             pathRewrite: PathRewriteConfig(
-                sftpPrefix: "C:/Users/HaMik",
-                ptyPrefix: "/mnt/c/Users/HaMik"
+                sftpPrefix: "C:/Users/alice",
+                ptyPrefix: "/mnt/c/Users/alice"
             ),
             appendTrailingSpace: true
         )
@@ -119,7 +119,7 @@ final class MediaUploadCoordinatorTests: XCTestCase {
         await coordinator.uploadImageData(sourceBytes, date: fixedDate, randomHex: { "beef" })
 
         let expectedFilename = "img-20261223-010203-beef.jpg"
-        let expectedInjected = "/mnt/c/Users/HaMik/.term-uploads/\(expectedFilename) "
+        let expectedInjected = "/mnt/c/Users/alice/.term-uploads/\(expectedFilename) "
 
         XCTAssertEqual(coordinator.state, .succeeded(injectedPath: expectedInjected))
         XCTAssertEqual(injectedPaths, [expectedInjected])
@@ -129,7 +129,7 @@ final class MediaUploadCoordinatorTests: XCTestCase {
 
         let requests = await transport.requests
         XCTAssertEqual(requests.count, 1)
-        XCTAssertEqual(requests[0].remoteDirectory, "C:/Users/HaMik/.term-uploads")
+        XCTAssertEqual(requests[0].remoteDirectory, "C:/Users/alice/.term-uploads")
         XCTAssertEqual(requests[0].filename, expectedFilename)
 
         // Verify uploaded bytes are valid EXIF-preserving JPEG.
@@ -198,7 +198,7 @@ final class MediaUploadCoordinatorTests: XCTestCase {
 
         let coordinator = MediaUploadCoordinator(
             transport: transport,
-            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads")
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/devuser/.term-uploads")
         )
 
         let sourceBytes = try makePNGWithEXIF(
@@ -235,7 +235,7 @@ final class MediaUploadCoordinatorTests: XCTestCase {
 
         XCTAssertEqual(
             coordinator.state,
-            .succeeded(injectedPath: "/home/cisco/.term-uploads/img-20261223-010203-cafe.jpg ")
+            .succeeded(injectedPath: "/home/devuser/.term-uploads/img-20261223-010203-cafe.jpg ")
         )
     }
 
@@ -307,10 +307,10 @@ final class MediaUploadCoordinatorTests: XCTestCase {
 
         var injectedPayloads: [String] = []
         let config = MediaUploadConfiguration(
-            remoteDirectory: "C:/Users/HaMik/.term-uploads",
+            remoteDirectory: "C:/Users/alice/.term-uploads",
             pathRewrite: PathRewriteConfig(
-                sftpPrefix: "C:/Users/HaMik",
-                ptyPrefix: "/mnt/c/Users/HaMik"
+                sftpPrefix: "C:/Users/alice",
+                ptyPrefix: "/mnt/c/Users/alice"
             ),
             appendTrailingSpace: true
         )
@@ -353,9 +353,9 @@ final class MediaUploadCoordinatorTests: XCTestCase {
         await batchTask.value
 
         let expectedCombined =
-            "/mnt/c/Users/HaMik/.term-uploads/img-20261227-100000-a001.jpg "
-            + "/mnt/c/Users/HaMik/.term-uploads/img-20261227-100000-b002.jpg "
-            + "/mnt/c/Users/HaMik/.term-uploads/img-20261227-100000-c003.jpg "
+            "/mnt/c/Users/alice/.term-uploads/img-20261227-100000-a001.jpg "
+            + "/mnt/c/Users/alice/.term-uploads/img-20261227-100000-b002.jpg "
+            + "/mnt/c/Users/alice/.term-uploads/img-20261227-100000-c003.jpg "
 
         XCTAssertEqual(coordinator.state, .succeeded(injectedPath: expectedCombined))
         XCTAssertEqual(
@@ -381,7 +381,7 @@ final class MediaUploadCoordinatorTests: XCTestCase {
         var injectedPayloads: [String] = []
         let coordinator = MediaUploadCoordinator(
             transport: transport,
-            configuration: MediaUploadConfiguration(remoteDirectory: "/home/cisco/.term-uploads"),
+            configuration: MediaUploadConfiguration(remoteDirectory: "/home/devuser/.term-uploads"),
             onInjectTerminalPath: { injectedPayloads.append($0) }
         )
 
@@ -398,8 +398,8 @@ final class MediaUploadCoordinatorTests: XCTestCase {
 
         // Succeeded photos 1 and 3 must still be injected into the terminal PTY.
         let expectedInjected =
-            "/home/cisco/.term-uploads/img-20261227-110000-1111.jpg "
-            + "/home/cisco/.term-uploads/img-20261227-110000-3333.jpg "
+            "/home/devuser/.term-uploads/img-20261227-110000-1111.jpg "
+            + "/home/devuser/.term-uploads/img-20261227-110000-3333.jpg "
         XCTAssertEqual(injectedPayloads, [expectedInjected])
 
         // Explicit failure error must surface without silently dropping the failure.

@@ -41,6 +41,7 @@ protocol SpeechRecognitionRequestProtocol: AnyObject {
     var shouldReportPartialResults: Bool { get set }
     var addsPunctuation: Bool { get set }
     var requiresOnDeviceRecognition: Bool { get set }
+    var contextualStrings: [String] { get set }
     func append(_ buffer: AVAudioPCMBuffer)
     func endAudio()
     func startTask(
@@ -151,6 +152,11 @@ private final class SystemSpeechRecognitionRequest: SpeechRecognitionRequestProt
         set { rawRequest.requiresOnDeviceRecognition = newValue }
     }
 
+    var contextualStrings: [String] {
+        get { rawRequest.contextualStrings }
+        set { rawRequest.contextualStrings = newValue }
+    }
+
     func append(_ buffer: AVAudioPCMBuffer) {
         rawRequest.append(buffer)
     }
@@ -194,8 +200,10 @@ private final class SystemSpeechRecognizer: SpeechRecognizerProtocol {
     }
 }
 
-/// Production on-device speech recognition engine backed by Apple's `SFSpeechRecognizer`
-/// (`requiresOnDeviceRecognition = true`) and `AVAudioEngine`.
+/// Production on-device speech recognition engine backed by Apple's native `SpeechAnalyzer`
+/// on iOS 26+ (when compiled with the iOS 26 SDK) with automatic `SFSpeechRecognizer`
+/// (`requiresOnDeviceRecognition = true`) fallback on iOS 17–18, plus curated + user-editable
+/// developer vocabulary (`contextualStrings`).
 ///
 /// Guarantees clean `AVAudioSession` activation/deactivation, input tap removal, and
 /// `AVAudioEngine` shutdown on every stop, cancel, completion, and error path.
@@ -206,6 +214,23 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
         let makeRecognizer: @Sendable (Locale) -> (any SpeechRecognizerProtocol)?
         let makeAudioSession: @Sendable () -> any SpeechAudioSessionProtocol
         let makeAudioEngine: @Sendable () -> any SpeechAudioEngineProtocol
+        let prefersModernSpeechAnalyzer: Bool
+
+        init(
+            requestRecordPermission: @escaping @Sendable () async -> Bool,
+            requestSpeechAuthorization: @escaping @Sendable () async -> Bool,
+            makeRecognizer: @escaping @Sendable (Locale) -> (any SpeechRecognizerProtocol)?,
+            makeAudioSession: @escaping @Sendable () -> any SpeechAudioSessionProtocol,
+            makeAudioEngine: @escaping @Sendable () -> any SpeechAudioEngineProtocol,
+            prefersModernSpeechAnalyzer: Bool = false
+        ) {
+            self.requestRecordPermission = requestRecordPermission
+            self.requestSpeechAuthorization = requestSpeechAuthorization
+            self.makeRecognizer = makeRecognizer
+            self.makeAudioSession = makeAudioSession
+            self.makeAudioEngine = makeAudioEngine
+            self.prefersModernSpeechAnalyzer = prefersModernSpeechAnalyzer
+        }
 
         static var live: Dependencies {
             Dependencies(
@@ -227,7 +252,8 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
                 },
                 makeAudioEngine: {
                     SystemSpeechAudioEngine()
-                }
+                },
+                prefersModernSpeechAnalyzer: true
             )
         }
     }
@@ -242,6 +268,7 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     private let dependencies: Dependencies
     private let lifecycleQueue = DispatchQueue(label: "com.pocketshell.voice.speech-engine")
 
+    private var customVocabularyRaw: String
     private var activeGeneration: UInt64 = 0
     private var sessionPhase: SessionPhase = .idle
     private var audioSession: (any SpeechAudioSessionProtocol)?
@@ -251,16 +278,56 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     private var hasInstalledTap: Bool = false
     private var isAudioSessionActive: Bool = false
 
-    public convenience init(locale: Locale = .current) {
-        self.init(locale: locale, dependencies: .live)
+    #if compiler(>=6.2)
+    private final class UncheckedBox<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
     }
 
-    init(locale: Locale = .current, dependencies: Dependencies) {
+    private var modernAnalyzerStopHandler: (@Sendable () async -> Void)?
+    private var modernAnalyzerCancelHandler: (@Sendable () async -> Void)?
+    private var modernAnalyzerSyncTeardown: (@Sendable () -> Void)?
+    #endif
+
+    public convenience init(
+        locale: Locale = .current,
+        customVocabulary: String = ""
+    ) {
+        self.init(locale: locale, customVocabulary: customVocabulary, dependencies: .live)
+    }
+
+    init(
+        locale: Locale = .current,
+        customVocabulary: String = "",
+        dependencies: Dependencies
+    ) {
         self.locale = locale
+        self.customVocabularyRaw = customVocabulary
         self.dependencies = dependencies
     }
 
+    /// Updates user-supplied comma-separated developer vocabulary merged into `contextualStrings`.
+    public func updateCustomVocabulary(_ raw: String) {
+        lifecycleQueue.sync {
+            customVocabularyRaw = raw
+        }
+    }
+
+    /// Returns the merged developer + custom vocabulary currently applied to recognition requests.
+    public var effectiveContextualStrings: [String] {
+        lifecycleQueue.sync {
+            DeveloperVoiceVocabulary.mergedVocabulary(customRaw: customVocabularyRaw)
+        }
+    }
+
     deinit {
+        #if compiler(>=6.2)
+        let syncTeardown = modernAnalyzerSyncTeardown
+        modernAnalyzerStopHandler = nil
+        modernAnalyzerCancelHandler = nil
+        modernAnalyzerSyncTeardown = nil
+        syncTeardown?()
+        #endif
         cancelAllOnQueue(cancelTask: true)
     }
 
@@ -277,6 +344,25 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     public func startRecognition(
         onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void
     ) async throws {
+        #if compiler(>=6.2)
+        let priorCancel: (@Sendable () async -> Void)? = lifecycleQueue.sync {
+            let handler = modernAnalyzerCancelHandler
+            modernAnalyzerStopHandler = nil
+            modernAnalyzerCancelHandler = nil
+            modernAnalyzerSyncTeardown = nil
+            return handler
+        }
+        if let priorCancel {
+            await priorCancel()
+        }
+
+        if dependencies.prefersModernSpeechAnalyzer, #available(iOS 26.0, *) {
+            if try await startModernSpeechAnalyzerIfSupported(onEvent: onEvent) {
+                return
+            }
+        }
+        #endif
+
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
             lifecycleQueue.async {
                 do {
@@ -290,6 +376,20 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     }
 
     public func stopRecognition() async {
+        #if compiler(>=6.2)
+        let stopModern: (@Sendable () async -> Void)? = lifecycleQueue.sync {
+            let handler = modernAnalyzerStopHandler
+            modernAnalyzerStopHandler = nil
+            modernAnalyzerCancelHandler = nil
+            modernAnalyzerSyncTeardown = nil
+            return handler
+        }
+        if let stopModern {
+            await stopModern()
+            return
+        }
+        #endif
+
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             lifecycleQueue.async {
                 self.stopRecognitionOnQueue()
@@ -299,6 +399,20 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
     }
 
     public func cancelRecognition() async {
+        #if compiler(>=6.2)
+        let cancelModern: (@Sendable () async -> Void)? = lifecycleQueue.sync {
+            let handler = modernAnalyzerCancelHandler
+            modernAnalyzerStopHandler = nil
+            modernAnalyzerCancelHandler = nil
+            modernAnalyzerSyncTeardown = nil
+            return handler
+        }
+        if let cancelModern {
+            await cancelModern()
+            return
+        }
+        #endif
+
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             lifecycleQueue.async {
                 self.cancelAllOnQueue(cancelTask: true)
@@ -306,6 +420,158 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
             }
         }
     }
+
+    #if compiler(>=6.2)
+    /// Uses Apple's native iOS 26+ `SpeechAnalyzer` + `SpeechTranscriber` pipeline when the locale
+    /// is supported on-device, returning `false` to fall back cleanly to `SFSpeechRecognizer`.
+    @available(iOS 26.0, *)
+    private func startModernSpeechAnalyzerIfSupported(
+        onEvent: @escaping @Sendable (SpeechBackendEvent) -> Void
+    ) async throws -> Bool {
+        guard let supportedLocale = await SpeechTranscriber.supportedLocale(equivalentTo: locale) else {
+            return false
+        }
+
+        let transcriber = SpeechTranscriber(
+            locale: supportedLocale,
+            transcriptionOptions: [],
+            reportingOptions: [.volatileResults],
+            attributeOptions: []
+        )
+        let installedLocales = await SpeechTranscriber.installedLocales
+        guard installedLocales.contains(where: { $0.identifier == supportedLocale.identifier }) else {
+            return false
+        }
+
+        lifecycleQueue.sync {
+            cancelAllOnQueue(cancelTask: true)
+        }
+
+        let session = dependencies.makeAudioSession()
+        do {
+            try session.configureAndActivate()
+        } catch {
+            throw VoiceError.audioSessionFailed(error.localizedDescription)
+        }
+
+        let engine = AVAudioEngine()
+        let inputNode = engine.inputNode
+        let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            try? session.deactivate()
+            throw VoiceError.audioEngineFailed("No active audio input format available.")
+        }
+
+        let analyzerFormat = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [transcriber])
+        let converter: AVAudioConverter?
+        if let analyzerFormat, analyzerFormat != inputFormat {
+            converter = AVAudioConverter(from: inputFormat, to: analyzerFormat)
+        } else {
+            converter = nil
+        }
+
+        let converterBox = UncheckedBox(converter)
+        let analyzerFormatBox = UncheckedBox(analyzerFormat)
+        let inputFormatBox = UncheckedBox(inputFormat)
+
+        let inputPair = AsyncStream.makeStream(of: AnalyzerInput.self)
+        let inputContinuation = inputPair.continuation
+
+        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { buffer, _ in
+            let rms = Self.computeRMS(from: buffer)
+            onEvent(.audioLevel(Self.normalizedAudioLevel(rms: rms)))
+
+            if let activeConverter = converterBox.value,
+               let targetFormat = analyzerFormatBox.value {
+                let ratio = targetFormat.sampleRate / inputFormatBox.value.sampleRate
+                let frameCapacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 64
+                if let converted = AVAudioPCMBuffer(pcmFormat: targetFormat, frameCapacity: frameCapacity) {
+                    var error: NSError?
+                    var didSupplyBuffer = false
+                    let inputBlock: AVAudioConverterInputBlock = { _, outStatus in
+                        if didSupplyBuffer {
+                            outStatus.pointee = .noDataNow
+                            return nil
+                        }
+                        didSupplyBuffer = true
+                        outStatus.pointee = .haveData
+                        return buffer
+                    }
+                    activeConverter.convert(to: converted, error: &error, withInputFrom: inputBlock)
+                    if error == nil, converted.frameLength > 0 {
+                        inputContinuation.yield(AnalyzerInput(buffer: converted))
+                    }
+                }
+            } else {
+                inputContinuation.yield(AnalyzerInput(buffer: buffer))
+            }
+        }
+
+        let analyzer = SpeechAnalyzer(modules: [transcriber])
+        let resultsTask = Task {
+            do {
+                for try await result in transcriber.results {
+                    let text = String(result.text.characters)
+                    if result.isFinal {
+                        if !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            onEvent(.finalTranscript(text))
+                        }
+                    } else {
+                        onEvent(.partialTranscript(text))
+                    }
+                }
+                onEvent(.ended)
+            } catch is CancellationError {
+            } catch {
+                onEvent(.failed(.recognitionFailed(error.localizedDescription)))
+            }
+        }
+
+        engine.prepare()
+        do {
+            try engine.start()
+            try await analyzer.start(inputSequence: inputPair.stream)
+        } catch {
+            if engine.isRunning { engine.stop() }
+            inputNode.removeTap(onBus: 0)
+            inputContinuation.finish()
+            resultsTask.cancel()
+            try? session.deactivate()
+            throw VoiceError.audioEngineFailed(error.localizedDescription)
+        }
+
+        let engineBox = UncheckedBox(engine)
+        let sessionBox = UncheckedBox(session)
+        let stopAudioOnly: @Sendable () -> Void = {
+            if engineBox.value.isRunning {
+                engineBox.value.stop()
+            }
+            engineBox.value.inputNode.removeTap(onBus: 0)
+            try? sessionBox.value.deactivate()
+        }
+
+        lifecycleQueue.sync {
+            modernAnalyzerStopHandler = {
+                stopAudioOnly()
+                inputContinuation.finish()
+                try? await analyzer.finalizeAndFinishThroughEndOfInput()
+            }
+            modernAnalyzerCancelHandler = {
+                stopAudioOnly()
+                inputContinuation.finish()
+                resultsTask.cancel()
+                await analyzer.cancelAndFinishNow()
+            }
+            modernAnalyzerSyncTeardown = {
+                stopAudioOnly()
+                inputContinuation.finish()
+                resultsTask.cancel()
+            }
+        }
+
+        return true
+    }
+    #endif
 
     // MARK: - Audio Metering Helpers
 
@@ -367,6 +633,7 @@ public final class AppleSpeechVoiceEngine: SpeechRecognitionBackendProtocol, @un
         request.shouldReportPartialResults = true
         request.addsPunctuation = true
         request.requiresOnDeviceRecognition = true
+        request.contextualStrings = DeveloperVoiceVocabulary.mergedVocabulary(customRaw: customVocabularyRaw)
 
         activeGeneration &+= 1
         let generation = activeGeneration

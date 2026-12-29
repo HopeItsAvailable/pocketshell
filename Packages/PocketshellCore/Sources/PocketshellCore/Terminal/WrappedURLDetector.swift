@@ -193,10 +193,12 @@ public enum WrappedURLDetector {
         let chars: [Character]
         let paneStartCharIndex: Int
         let paneEndCharIndex: Int
+        let paneStartVisualCol: Int
         let paneEndVisualCol: Int
         let leftBorder: Character?
         let leftBorderCol: Int?
         let leftIndentVisualCols: Int
+        let listBodyStartVisualCol: Int?
         let contentStartCharIndex: Int
         let contentEndCharIndex: Int
         let contentEndVisualCol: Int
@@ -205,6 +207,14 @@ public enum WrappedURLDetector {
 
         var hasContent: Bool {
             contentStartCharIndex < contentEndCharIndex
+        }
+
+        var contentVisualWidth: Int {
+            max(0, contentEndVisualCol - (paneStartVisualCol + leftIndentVisualCols))
+        }
+
+        var paneVisualWidth: Int {
+            max(0, paneEndVisualCol - paneStartVisualCol)
         }
     }
 
@@ -262,6 +272,16 @@ public enum WrappedURLDetector {
         let layouts = rowMetrics.map { parseLayout(for: $0, pane: paneBounds) }
         let windowWidth = rowMetrics.map(\.visualColumnCount).max() ?? 0
 
+        func otherPaneMaxContentEnd(excluding rowIndex: Int) -> Int {
+            var maxEnd = 0
+            for (idx, layout) in layouts.enumerated() where idx != rowIndex {
+                if let layout, layout.hasContent, layout.contentEndVisualCol > maxEnd {
+                    maxEnd = layout.contentEndVisualCol
+                }
+            }
+            return maxEnd
+        }
+
         // 1. Expand across standard terminal soft-wrapped lines (`isWrappedFromPrevious == true`).
         var startRow = tappedRow
         while startRow > 0 && rows[startRow].isWrappedFromPrevious {
@@ -283,7 +303,8 @@ public enum WrappedURLDetector {
                canLinkTUIContinuation(
                 previous: prevLayout,
                 next: currentLayout,
-                windowWidth: windowWidth
+                windowWidth: windowWidth,
+                otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: prev)
             ) {
                 tuiJoinedBefore.insert(startRow)
                 startRow = prev
@@ -306,7 +327,8 @@ public enum WrappedURLDetector {
                       canLinkTUIContinuation(
                         previous: currentLayout,
                         next: nextLayout,
-                        windowWidth: windowWidth
+                        windowWidth: windowWidth,
+                        otherRowsMaxContentEndVisualCol: otherPaneMaxContentEnd(excluding: endRow)
                       ) {
                 tuiJoinedBefore.insert(next)
                 endRow = next
@@ -519,22 +541,32 @@ public enum WrappedURLDetector {
 
         let leftIndentVisualCols: Int
         let contentEndVisualCol: Int
+        let listBodyStartVisualCol: Int?
         if contentStart < contentEnd {
             leftIndentVisualCols = metrics.charStartCols[contentStart] - paneStartVisualCol
             contentEndVisualCol = metrics.charEndCols[contentEnd - 1]
+            listBodyStartVisualCol = detectListBodyStartVisualCol(
+                metrics: metrics,
+                contentStart: contentStart,
+                contentEnd: contentEnd,
+                paneStartVisualCol: paneStartVisualCol
+            )
         } else {
             leftIndentVisualCols = 0
             contentEndVisualCol = paneStartVisualCol
+            listBodyStartVisualCol = nil
         }
 
         return RowLayout(
             chars: chars,
             paneStartCharIndex: paneStartCharIndex,
             paneEndCharIndex: paneEndCharIndex,
+            paneStartVisualCol: paneStartVisualCol,
             paneEndVisualCol: paneEndVisualCol,
             leftBorder: pane.leftBorder,
             leftBorderCol: pane.leftBorderCol,
             leftIndentVisualCols: leftIndentVisualCols,
+            listBodyStartVisualCol: listBodyStartVisualCol,
             contentStartCharIndex: contentStart,
             contentEndCharIndex: contentEnd,
             contentEndVisualCol: contentEndVisualCol,
@@ -543,23 +575,115 @@ public enum WrappedURLDetector {
         )
     }
 
+    private static func detectListBodyStartVisualCol(
+        metrics: RowVisualMetrics,
+        contentStart: Int,
+        contentEnd: Int,
+        paneStartVisualCol: Int
+    ) -> Int? {
+        let chars = metrics.chars
+        guard contentStart < contentEnd else { return nil }
+        let first = chars[contentStart]
+
+        // Unordered bullet markers: `- `, `* `, `+ `, `• `, `▸ `, etc.
+        if first == "-" || first == "*" || first == "+" || bulletLeadingChars.contains(first) {
+            var idx = contentStart + 1
+            guard idx < contentEnd, chars[idx] == " " else { return nil }
+            while idx < contentEnd && chars[idx] == " " {
+                idx += 1
+            }
+            guard idx < contentEnd else { return nil }
+            return metrics.charStartCols[idx] - paneStartVisualCol
+        }
+
+        // Ordered list markers: `1. `, `2) `, `12. `
+        if first.isASCII && first.isNumber {
+            var idx = contentStart
+            var digitCount = 0
+            while idx < contentEnd && digitCount < 3 && chars[idx].isASCII && chars[idx].isNumber {
+                idx += 1
+                digitCount += 1
+            }
+            guard digitCount > 0, idx < contentEnd, (chars[idx] == "." || chars[idx] == ")") else {
+                return nil
+            }
+            idx += 1
+            guard idx < contentEnd, chars[idx] == " " else { return nil }
+            while idx < contentEnd && chars[idx] == " " {
+                idx += 1
+            }
+            guard idx < contentEnd else { return nil }
+            return metrics.charStartCols[idx] - paneStartVisualCol
+        }
+
+        return nil
+    }
+
     private static func canLinkTUIContinuation(
         previous: RowLayout,
         next: RowLayout,
-        windowWidth: Int
+        windowWidth: Int,
+        otherRowsMaxContentEndVisualCol: Int
     ) -> Bool {
         guard previous.hasContent, next.hasContent else {
             return false
         }
 
-        // 1. Consistent left frame: same optional left border at the same visual column and same left indent.
+        // 1. Consistent left frame: same optional left border at the same visual column and either
+        //    identical left indent or a hanging indent matching a bullet/numbered list body column.
         guard previous.leftBorder == next.leftBorder,
-              previous.leftBorderCol == next.leftBorderCol,
-              previous.leftIndentVisualCols == next.leftIndentVisualCols else {
+              previous.leftBorderCol == next.leftBorderCol else {
+            return false
+        }
+        let sameIndent = previous.leftIndentVisualCols == next.leftIndentVisualCols
+        let matchesListHangingIndent = previous.listBodyStartVisualCol == next.leftIndentVisualCols
+        guard sameIndent || matchesListHangingIndent else {
             return false
         }
 
-        // 2. Previous row must run to the right wrap edge (either right box border or viewport edge).
+        // 2. Previous row must end with an open URL-compatible character (never sentence punctuation
+        //    or hard delimiters like quotes/brackets). A trailing `?` only continues into a query
+        //    parameter token (`key=value`), not a new sentence after a question mark.
+        let prevLastChar = previous.chars[previous.contentEndCharIndex - 1]
+        guard !isHardDelimiter(prevLastChar),
+              !sentenceStopChars.contains(prevLastChar) else {
+            return false
+        }
+
+        let nextLeadingToken = leadingToken(in: next)
+        if prevLastChar == "?" {
+            guard nextLeadingToken.contains("=") else {
+                return false
+            }
+        }
+
+        // 3. Next row must begin immediately at contentStart with valid URL continuation characters,
+        //    NOT a new URL scheme (`http://`/`https://`), bullet/list marker, divider, or delimiter.
+        let nextFirstChar = next.chars[next.contentStartCharIndex]
+        guard !isHardDelimiter(nextFirstChar),
+              !bulletLeadingChars.contains(nextFirstChar),
+              isValidURLContinuationStart(nextFirstChar) else {
+            return false
+        }
+
+        // Reject markdown/list bullets (`- item`, `* item`, `+ item`), numbered lists (`2. item`),
+        // shell prompts (`$ cmd`, `% cmd`), and horizontal rule dividers (`---`, `===`).
+        if isLikelyNewListOrStructuralLine(next) {
+            return false
+        }
+
+        // Do not join two separate stacked URLs.
+        if matchWebSchemePrefix(in: next.chars, at: next.contentStartCharIndex) != nil {
+            return false
+        }
+
+        // 4. Right wrap-edge geometry:
+        //    - Tight edge: within 2-4 cols of box border or viewport edge (always allowed).
+        //    - Prose-margin mid-URL wrap: when a TUI (`agy`, `herdr`, markdown prose) wraps inside
+        //      a narrower prose column leaving a wider right margin, allow stitching if `previous`
+        //      ends in an active open URL token (or single-token URL continuation) with substantial
+        //      content width and either `next`'s leading token has URL continuation structure or
+        //      `previous` reaches the pane's prose right margin.
         let rightEdge: Int
         let hasMatchedRightBorder = previous.rightBorder != nil
             && previous.rightBorder == next.rightBorder
@@ -574,53 +698,143 @@ public enum WrappedURLDetector {
             }
         }
 
-        let edgeTolerance = min(4, max(2, previous.leftIndentVisualCols + 1))
         let trailingGap = rightEdge - previous.contentEndVisualCol
-        guard trailingGap >= 0 && trailingGap <= edgeTolerance else {
+        guard trailingGap >= 0 else {
             return false
         }
 
-        // 3. Previous row must end with an open URL-compatible character (never sentence punctuation
-        //    or hard delimiters like quotes/brackets). A trailing `?` only continues into a query
-        //    parameter token (`key=value`), not a new sentence after a question mark.
-        let prevLastChar = previous.chars[previous.contentEndCharIndex - 1]
-        guard !isHardDelimiter(prevLastChar),
-              !sentenceStopChars.contains(prevLastChar) else {
+        let tightEdgeTolerance = min(4, max(2, previous.leftIndentVisualCols + 1))
+        if trailingGap <= tightEdgeTolerance {
+            return true
+        }
+
+        // Wider right-side prose margin: strictly require an open URL token on `previous` and
+        // sufficient content width so short standalone URLs never splice onto unrelated prose.
+        guard endsWithOpenURLOrContinuation(previous),
+              previous.contentVisualWidth >= minimumTUIWrapWidth else {
             return false
         }
-        if prevLastChar == "?" {
-            var tokenEnd = next.contentStartCharIndex
-            while tokenEnd < next.contentEndCharIndex && !isHardDelimiter(next.chars[tokenEnd]) {
-                tokenEnd += 1
+
+        let proseMarginLimit = max(16, previous.paneVisualWidth / 3)
+        let hasURLStructure = hasURLContinuationSignal(nextLeadingToken)
+        let isNextFullContinuationToken = nextLeadingToken.count == (next.contentEndCharIndex - next.contentStartCharIndex)
+            && next.contentVisualWidth >= minimumTUIWrapWidth
+        let reachedConfirmedProseMargin = otherRowsMaxContentEndVisualCol >= minimumTUIWrapWidth
+            && previous.contentEndVisualCol >= otherRowsMaxContentEndVisualCol - 2
+            && previous.contentEndVisualCol <= otherRowsMaxContentEndVisualCol + 4
+
+        if trailingGap <= proseMarginLimit {
+            return hasURLStructure || isNextFullContinuationToken || reachedConfirmedProseMargin
+        }
+
+        // Wide/landscape viewport with a fixed-width TUI prose column (e.g. 60-col prose in 100-col pane).
+        guard previous.contentVisualWidth >= 36 else {
+            return false
+        }
+        let matchesColumnWrapWidth = abs(next.contentEndVisualCol - previous.contentEndVisualCol) <= 4
+        return hasURLStructure || (isNextFullContinuationToken && matchesColumnWrapWidth)
+    }
+
+    private static func leadingToken(in layout: RowLayout) -> ArraySlice<Character> {
+        var tokenEnd = layout.contentStartCharIndex
+        while tokenEnd < layout.contentEndCharIndex && !isHardDelimiter(layout.chars[tokenEnd]) {
+            tokenEnd += 1
+        }
+        return layout.chars[layout.contentStartCharIndex..<tokenEnd]
+    }
+
+    private static func endsWithOpenURLOrContinuation(_ layout: RowLayout) -> Bool {
+        var tokenStart = layout.contentEndCharIndex
+        while tokenStart > layout.contentStartCharIndex && !isHardDelimiter(layout.chars[tokenStart - 1]) {
+            tokenStart -= 1
+        }
+
+        var schemeCheckStart = tokenStart
+        while schemeCheckStart < layout.contentEndCharIndex {
+            let ch = layout.chars[schemeCheckStart]
+            if ch == "(" || ch == "[" || ch == "{" {
+                schemeCheckStart += 1
+            } else {
+                break
             }
-            let leadingToken = next.chars[next.contentStartCharIndex..<tokenEnd]
-            guard leadingToken.contains("=") else {
-                return false
+        }
+
+        if matchWebSchemePrefix(in: layout.chars, at: schemeCheckStart) != nil {
+            return true
+        }
+
+        // Middle continuation row of a 3+ line wrapped URL: entire trimmed content is a single
+        // unbroken URL-compatible token with no internal whitespace or hard delimiters.
+        if tokenStart == layout.contentStartCharIndex {
+            return layout.chars[layout.contentStartCharIndex..<layout.contentEndCharIndex]
+                .allSatisfy(isValidURLContinuationStart)
+        }
+
+        return false
+    }
+
+    private static func hasURLContinuationSignal(_ token: ArraySlice<Character>) -> Bool {
+        guard !token.isEmpty else { return false }
+        let chars = Array(token)
+        for (idx, ch) in chars.enumerated() {
+            switch ch {
+            case "/", "?", "=", "&", "#", "%", "_", ":":
+                return true
+            case ".":
+                // File extension or domain segment (e.g. `tector.swift`, `ts.net`) rather than trailing period.
+                if idx + 1 < chars.count, chars[idx + 1].isLetter || chars[idx + 1].isNumber {
+                    return true
+                }
+            case "-":
+                if idx > 0, idx + 1 < chars.count,
+                   (chars[idx - 1].isLetter || chars[idx - 1].isNumber),
+                   (chars[idx + 1].isLetter || chars[idx + 1].isNumber) {
+                    return true
+                }
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    private static func isLikelyNewListOrStructuralLine(_ layout: RowLayout) -> Bool {
+        let chars = layout.chars
+        let start = layout.contentStartCharIndex
+        let end = layout.contentEndCharIndex
+        guard start < end else { return true }
+        let first = chars[start]
+
+        // Markdown bullets or shell prompts followed by whitespace (`- `, `* `, `+ `, `$ `, `% `).
+        if (first == "-" || first == "*" || first == "+" || first == "$" || first == "%"),
+           start + 1 < end,
+           chars[start + 1].isWhitespace {
+            return true
+        }
+
+        // Numbered list item (`1. `, `2) `).
+        if first.isASCII && first.isNumber {
+            var idx = start
+            var digits = 0
+            while idx < end && digits < 3 && chars[idx].isASCII && chars[idx].isNumber {
+                idx += 1
+                digits += 1
+            }
+            if digits > 0, idx + 1 < end,
+               (chars[idx] == "." || chars[idx] == ")"),
+               chars[idx + 1].isWhitespace {
+                return true
             }
         }
 
-        // 4. Next row must begin immediately at contentStart with valid URL continuation characters,
-        //    NOT a new URL scheme (`http://`/`https://`), bullet marker, or delimiter.
-        let nextFirstChar = next.chars[next.contentStartCharIndex]
-        guard !isHardDelimiter(nextFirstChar),
-              !bulletLeadingChars.contains(nextFirstChar),
-              isValidURLContinuationStart(nextFirstChar) else {
-            return false
+        // Horizontal rules / separators (`---`, `===`, `***`, `___`).
+        if end - start >= 3,
+           (first == "-" || first == "=" || first == "*" || first == "_"),
+           chars[start..<min(end, start + 3)].allSatisfy({ $0 == first }) {
+            return true
         }
 
-        // Reject markdown/list bullets like `- item`, `* item`, `+ item`.
-        if (nextFirstChar == "-" || nextFirstChar == "*" || nextFirstChar == "+"),
-           next.contentStartCharIndex + 1 < next.contentEndCharIndex,
-           next.chars[next.contentStartCharIndex + 1].isWhitespace {
-            return false
-        }
-
-        // Do not join two separate stacked URLs.
-        if matchWebSchemePrefix(in: next.chars, at: next.contentStartCharIndex) != nil {
-            return false
-        }
-
-        return true
+        return false
     }
 
     private static func isValidURLContinuationStart(_ ch: Character) -> Bool {

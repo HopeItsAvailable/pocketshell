@@ -117,7 +117,7 @@ public enum RemotePathBuilder {
     }
 
     /// Computes ordered ancestor directories for `mkdir -p` behavior, supporting both POSIX
-    /// (`/home/cisco/.term-uploads`) and Windows OpenSSH (`C:/Users/HaMik/.term-uploads`) paths.
+    /// (`/home/user/.term-uploads`) and Windows OpenSSH (`C:/Users/user/.term-uploads`) paths.
     public static func ancestorDirectories(for directory: String) -> [String] {
         let normalized = directory
             .replacingOccurrences(of: "\\", with: "/")

@@ -1,10 +1,11 @@
 import SwiftUI
 
-/// SSHHIP-style floating dark-glass bottom Voice Capsule keeping terminal output visible behind it.
+/// SSHHIP-style floating dark-glass bottom Voice Capsule keeping terminal output visible behind it
+/// and allowing uninterrupted terminal scrolling while dictating.
 ///
 /// Layout:
-/// - Floating slim transcript preview pill (or error banner) above the capsule.
-/// - Capsule: `✕` Cancel (left) · coral-red live waveform + `• Speak now` (center) · `✓` Insert-only (center-right) · mint `↵` Insert+Enter (right).
+/// - Floating scrollable transcript preview pill (or error banner) above the capsule (`maxHeight: 130pt`).
+/// - Capsule: `✕` Cancel · `⏸/🎙` Pause/Resume · coral-red live waveform + status · `✓` Insert-only · mint `↵` Insert+Enter.
 public struct VoiceCapsuleView: View {
     internal struct AccessibilityElementDescriptor: Equatable, Sendable {
         let identifier: String
@@ -18,6 +19,7 @@ public struct VoiceCapsuleView: View {
         static let errorMessage = "voice.capsule.errorMessage"
         static let dismissError = "voice.capsule.dismissError"
         static let cancel = "voice.capsule.cancel"
+        static let pauseResume = "voice.capsule.pauseResume"
         static let insertOnly = "voice.capsule.insertOnly"
         static let insertAndEnter = "voice.capsule.insertAndEnter"
     }
@@ -26,9 +28,13 @@ public struct VoiceCapsuleView: View {
         static let transcriptPill = "Live voice transcript"
         static let dismissError = "Dismiss voice error"
         static let cancel = "Cancel voice input"
+        static let pause = "Pause voice input"
+        static let resume = "Resume voice input"
         static let insertOnly = "Insert transcript without Enter"
         static let insertAndEnter = "Insert transcript and press Enter"
     }
+
+    internal static let transcriptMaxHeight: CGFloat = 130
 
     @Bindable private var stateMachine: VoiceSessionStateMachine
 
@@ -50,6 +56,14 @@ public struct VoiceCapsuleView: View {
             return nil
         }
         return stateMachine.isPushToTalkActive ? "Release to send with Enter" : "Auto-Enter enabled"
+    }
+
+    internal var pauseResumeAccessibilityLabel: String {
+        stateMachine.state == .listening ? AccessibilityLabel.pause : AccessibilityLabel.resume
+    }
+
+    internal var isPauseResumeEnabled: Bool {
+        stateMachine.state == .listening || stateMachine.state == .paused || stateMachine.state == .finalizing
     }
 
     internal var accessibilityDescriptors: [AccessibilityElementDescriptor] {
@@ -83,13 +97,21 @@ public struct VoiceCapsuleView: View {
         }
 
         if stateMachine.state.isActive {
-            let canCommit = stateMachine.hasCommittableTranscript
+            let canCommit = stateMachine.canCommitNow
             descriptors.append(
                 AccessibilityElementDescriptor(
                     identifier: AccessibilityID.cancel,
                     label: AccessibilityLabel.cancel,
                     value: nil,
                     isEnabled: true
+                )
+            )
+            descriptors.append(
+                AccessibilityElementDescriptor(
+                    identifier: AccessibilityID.pauseResume,
+                    label: pauseResumeAccessibilityLabel,
+                    value: nil,
+                    isEnabled: isPauseResumeEnabled
                 )
             )
             descriptors.append(
@@ -116,6 +138,14 @@ public struct VoiceCapsuleView: View {
         stateMachine.cancel()
     }
 
+    internal func performPauseOrResume() async {
+        if stateMachine.state == .listening {
+            stateMachine.pauseListening()
+        } else if stateMachine.state == .paused || stateMachine.state == .finalizing {
+            await stateMachine.resumeListening()
+        }
+    }
+
     @discardableResult
     internal func performInsertOnly() -> VoiceCommitEvent? {
         stateMachine.commitInsertOnly()
@@ -139,7 +169,7 @@ public struct VoiceCapsuleView: View {
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .animation(.spring(response: 0.28, dampingFraction: 0.86), value: stateMachine.state)
         .animation(.easeOut(duration: 0.14), value: stateMachine.transcript)
     }
@@ -159,13 +189,29 @@ public struct VoiceCapsuleView: View {
     }
 
     private func transcriptPreviewPill(text: String) -> some View {
-        HStack(alignment: .center, spacing: 8) {
-            Text(text)
-                .font(.system(size: 13, weight: .medium, design: .monospaced))
-                .foregroundStyle(VoiceMediaTheme.primaryText)
-                .lineLimit(3)
-                .multilineTextAlignment(.leading)
-                .frame(maxWidth: .infinity, alignment: .leading)
+        HStack(alignment: .top, spacing: 8) {
+            ViewThatFits(in: .vertical) {
+                transcriptTextView(text)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            transcriptTextView(text)
+                            Color.clear
+                                .frame(height: 1)
+                                .id("voice.transcript.bottom")
+                        }
+                    }
+                    .onAppear {
+                        proxy.scrollTo("voice.transcript.bottom", anchor: .bottom)
+                    }
+                    .onChange(of: text) { _, _ in
+                        proxy.scrollTo("voice.transcript.bottom", anchor: .bottom)
+                    }
+                }
+            }
+            .frame(maxHeight: Self.transcriptMaxHeight)
 
             if stateMachine.autoEnterEnabled {
                 autoEnterTag
@@ -190,6 +236,14 @@ public struct VoiceCapsuleView: View {
         .accessibilityLabel(AccessibilityLabel.transcriptPill)
         .accessibilityValue(text)
         .accessibilityIdentifier(AccessibilityID.transcriptPill)
+    }
+
+    private func transcriptTextView(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 13, weight: .medium, design: .monospaced))
+            .foregroundStyle(VoiceMediaTheme.primaryText)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func autoEnterHintPill(text: String) -> some View {
@@ -272,27 +326,35 @@ public struct VoiceCapsuleView: View {
     }
 
     private var capsuleBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 8) {
             cancelButton
+            pauseResumeButton
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
-            VStack(spacing: 6) {
-                VoiceWaveformView(
-                    levels: stateMachine.audioLevels,
-                    isActive: stateMachine.state == .listening
-                )
+            VStack(spacing: 5) {
+                if stateMachine.state == .transcribing {
+                    ProgressView()
+                        .progressViewStyle(.circular)
+                        .tint(VoiceMediaTheme.mintAccent)
+                        .frame(height: 22)
+                } else {
+                    VoiceWaveformView(
+                        levels: stateMachine.audioLevels,
+                        isActive: stateMachine.state == .listening
+                    )
+                }
                 statusLabel
             }
-            .frame(minWidth: 94)
+            .frame(minWidth: 78)
 
-            Spacer(minLength: 4)
+            Spacer(minLength: 2)
 
             insertOnlyButton
             insertAndEnterButton
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.vertical, 8)
         .background(
             Capsule()
                 .fill(.ultraThinMaterial)
@@ -318,9 +380,9 @@ public struct VoiceCapsuleView: View {
             performCancel()
         } label: {
             Image(systemName: "xmark")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(VoiceMediaTheme.coralAccent)
-                .frame(width: 50, height: 50)
+                .frame(width: 44, height: 44)
                 .background(
                     Circle()
                         .fill(VoiceMediaTheme.controlFill.opacity(0.92))
@@ -335,19 +397,55 @@ public struct VoiceCapsuleView: View {
         .accessibilityIdentifier(AccessibilityID.cancel)
     }
 
+    private var pauseResumeButton: some View {
+        let isListening = stateMachine.state == .listening
+        let isEnabled = isPauseResumeEnabled
+        return Button {
+            Task { @MainActor in
+                await performPauseOrResume()
+            }
+        } label: {
+            Image(systemName: isListening ? "pause.fill" : "mic.fill")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(
+                    isEnabled
+                        ? (isListening ? VoiceMediaTheme.primaryText : VoiceMediaTheme.mintAccent)
+                        : VoiceMediaTheme.secondaryText.opacity(0.45)
+                )
+                .frame(width: 44, height: 44)
+                .background(
+                    Circle()
+                        .fill(VoiceMediaTheme.controlFill.opacity(0.92))
+                )
+                .overlay(
+                    Circle()
+                        .strokeBorder(
+                            (!isListening && isEnabled)
+                                ? VoiceMediaTheme.mintAccent.opacity(0.45)
+                                : VoiceMediaTheme.hairlineBorder,
+                            lineWidth: 1
+                        )
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(!isEnabled)
+        .accessibilityLabel(pauseResumeAccessibilityLabel)
+        .accessibilityIdentifier(AccessibilityID.pauseResume)
+    }
+
     private var insertOnlyButton: some View {
-        let canCommit = stateMachine.hasCommittableTranscript
+        let canCommit = stateMachine.canCommitNow
         return Button {
             _ = performInsertOnly()
         } label: {
             Image(systemName: "checkmark")
-                .font(.system(size: 18, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(
                     canCommit
                         ? VoiceMediaTheme.mintAccent
                         : VoiceMediaTheme.mintAccent.opacity(0.35)
                 )
-                .frame(width: 50, height: 50)
+                .frame(width: 44, height: 44)
                 .background(
                     Circle()
                         .fill(VoiceMediaTheme.controlFill.opacity(0.92))
@@ -369,14 +467,14 @@ public struct VoiceCapsuleView: View {
     }
 
     private var insertAndEnterButton: some View {
-        let canCommit = stateMachine.hasCommittableTranscript
+        let canCommit = stateMachine.canCommitNow
         return Button {
             _ = performInsertAndEnter()
         } label: {
             Image(systemName: "return")
-                .font(.system(size: 18, weight: .bold))
+                .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(VoiceMediaTheme.obsidianBackground)
-                .frame(width: 50, height: 50)
+                .frame(width: 44, height: 44)
                 .background(
                     Circle()
                         .fill(
@@ -405,7 +503,7 @@ public struct VoiceCapsuleView: View {
                 .frame(width: 6, height: 6)
 
             Text(statusText)
-                .font(.system(size: 12, weight: .semibold))
+                .font(.system(size: 11.5, weight: .semibold))
                 .foregroundStyle(VoiceMediaTheme.primaryText.opacity(0.92))
                 .lineLimit(1)
         }
@@ -415,7 +513,9 @@ public struct VoiceCapsuleView: View {
         switch stateMachine.state {
         case .listening:
             return VoiceMediaTheme.coralAccent
-        case .finalizing:
+        case .paused:
+            return Color(red: 0.98, green: 0.75, blue: 0.25)
+        case .transcribing, .finalizing:
             return VoiceMediaTheme.mintAccent
         case .requestingPermission, .idle, .error:
             return VoiceMediaTheme.secondaryText
@@ -428,6 +528,10 @@ public struct VoiceCapsuleView: View {
             return "Starting…"
         case .listening:
             return "Speak now"
+        case .paused:
+            return "Paused"
+        case .transcribing:
+            return "Transcribing…"
         case .finalizing:
             return "Review"
         case .idle, .error:

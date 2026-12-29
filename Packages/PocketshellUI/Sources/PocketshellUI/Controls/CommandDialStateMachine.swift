@@ -34,12 +34,105 @@ public enum CommandDialTmuxAction: String, CaseIterable, Equatable, Hashable, Se
     }
 }
 
+/// Configurable action placed in the Radial CommandDial's customizable tile slot.
+public enum CommandDialCustomSlot: String, CaseIterable, Identifiable, Equatable, Hashable, Sendable, Codable {
+    case copyScreen
+    case selectMode
+    case arrowPad
+    case tmux
+    case snippets
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .copyScreen:
+            return "Copy Screen"
+        case .selectMode:
+            return "Select Mode"
+        case .arrowPad:
+            return "Arrow Pad"
+        case .tmux:
+            return "Tmux"
+        case .snippets:
+            return "Snippets"
+        }
+    }
+
+    /// Radial dial node inserted into the customizable tile slot.
+    public var dialNode: CommandDialNode {
+        switch self {
+        case .copyScreen:
+            return CommandDialNode(
+                id: "custom.copy_screen",
+                title: "Copy Screen",
+                symbolName: "doc.on.doc",
+                shortText: "Copy",
+                action: .copyScreen
+            )
+        case .selectMode:
+            return CommandDialNode(
+                id: "custom.select_mode",
+                title: "Select Mode",
+                symbolName: "selection.pin.in.out",
+                shortText: "Sel",
+                action: .toggleSelectMode
+            )
+        case .arrowPad:
+            return CommandDialNode(
+                id: "custom.arrow_pad",
+                title: "Arrow Pad",
+                symbolName: "arrow.up.and.down.and.arrow.left.and.right",
+                shortText: "Arrows",
+                children: [
+                    CommandDialNode(
+                        id: "custom.arrow_pad.up",
+                        title: "Up",
+                        symbolName: "arrow.up",
+                        action: .sendKey(.arrowUp)
+                    ),
+                    CommandDialNode(
+                        id: "custom.arrow_pad.down",
+                        title: "Down",
+                        symbolName: "arrow.down",
+                        action: .sendKey(.arrowDown)
+                    ),
+                    CommandDialNode(
+                        id: "custom.arrow_pad.left",
+                        title: "Left",
+                        symbolName: "arrow.left",
+                        action: .sendKey(.arrowLeft)
+                    ),
+                    CommandDialNode(
+                        id: "custom.arrow_pad.right",
+                        title: "Right",
+                        symbolName: "arrow.right",
+                        action: .sendKey(.arrowRight)
+                    )
+                ]
+            )
+        case .tmux:
+            return CommandDialNode.tmuxSubmenuNode
+        case .snippets:
+            return CommandDialNode(
+                id: "custom.snippets",
+                title: "Snippets",
+                symbolName: "curlybraces",
+                shortText: "{}",
+                action: .openSnippets
+            )
+        }
+    }
+}
+
 /// Leaf action emitted when the user activates an endpoint in `CommandDialStateMachine`.
 public enum CommandDialAction: Equatable, Hashable, Sendable, Codable {
     case openVoice
     case uploadImage
     case pasteClipboard
     case openSnippets
+    case copyScreen
+    case toggleSelectMode
     case sendKey(QuickKey)
     case tmux(CommandDialTmuxAction)
     case toggleKeyboard
@@ -51,7 +144,8 @@ public enum CommandDialAction: Equatable, Hashable, Sendable, Codable {
             return key.baseSequence
         case .tmux(let tmuxAction):
             return tmuxAction.terminalSequence
-        case .openVoice, .uploadImage, .pasteClipboard, .openSnippets, .toggleKeyboard:
+        case .openVoice, .uploadImage, .pasteClipboard, .openSnippets,
+             .copyScreen, .toggleSelectMode, .toggleKeyboard:
             return nil
         }
     }
@@ -86,172 +180,180 @@ public struct CommandDialNode: Identifiable, Equatable, Hashable, Sendable {
         !children.isEmpty
     }
 
-    /// Canonical SSHHIP-inspired Pocketshell root dial hierarchy.
-    public static let defaultRootNodes: [CommandDialNode] = [
-        CommandDialNode(
-            id: "voice",
-            title: "Voice",
-            symbolName: "mic.fill",
-            action: .openVoice
-        ),
-        CommandDialNode(
-            id: "tmux",
-            title: "Tmux",
-            symbolName: "rectangle.split.2x2",
-            shortText: "Tmux",
-            children: [
-                CommandDialNode(
-                    id: "tmux.windows",
-                    title: "Windows",
-                    symbolName: "macwindow.on.rectangle",
-                    children: [
-                        CommandDialNode(
-                            id: "tmux.windows.list",
-                            title: "List",
-                            symbolName: "list.bullet.rectangle",
-                            action: .tmux(.listWindows)
-                        ),
-                        CommandDialNode(
-                            id: "tmux.windows.new",
-                            title: "New",
-                            symbolName: "plus",
-                            action: .tmux(.newWindow)
-                        ),
-                        CommandDialNode(
-                            id: "tmux.windows.next",
-                            title: "Next",
-                            symbolName: "chevron.right",
-                            action: .tmux(.nextWindow)
-                        ),
-                        CommandDialNode(
-                            id: "tmux.windows.prev",
-                            title: "Prev",
-                            symbolName: "chevron.left",
-                            action: .tmux(.previousWindow)
-                        )
-                    ]
-                ),
-                CommandDialNode(
-                    id: "tmux.panes",
-                    title: "Panes",
-                    symbolName: "rectangle.split.2x1",
-                    children: [
-                        CommandDialNode(
-                            id: "tmux.panes.split_h",
-                            title: "Split H",
-                            symbolName: "rectangle.split.1x2",
-                            action: .tmux(.splitHorizontal)
-                        ),
-                        CommandDialNode(
-                            id: "tmux.panes.split_v",
-                            title: "Split V",
-                            symbolName: "rectangle.split.2x1",
-                            action: .tmux(.splitVertical)
-                        ),
-                        CommandDialNode(
-                            id: "tmux.panes.focus",
-                            title: "Focus",
-                            symbolName: "arrow.triangle.swap",
-                            action: .tmux(.nextPane)
-                        )
-                    ]
-                ),
-                CommandDialNode(
-                    id: "tmux.detach",
-                    title: "Detach",
-                    symbolName: "rectangle.portrait.and.arrow.right",
-                    action: .tmux(.detach)
-                )
-            ]
-        ),
-        CommandDialNode(
-            id: "input",
-            title: "Input",
-            symbolName: "doc.on.clipboard",
-            children: [
-                CommandDialNode(
-                    id: "input.image",
-                    title: "Image",
-                    symbolName: "photo.badge.plus",
-                    action: .uploadImage
-                ),
-                CommandDialNode(
-                    id: "input.paste",
-                    title: "Paste",
-                    symbolName: "doc.on.clipboard.fill",
-                    action: .pasteClipboard
-                ),
-                CommandDialNode(
-                    id: "input.snippets",
-                    title: "Snippets",
-                    symbolName: "curlybraces",
-                    action: .openSnippets
-                )
-            ]
-        ),
-        CommandDialNode(
-            id: "common_keys",
-            title: "Common keys",
-            symbolName: "asterisk",
-            children: [
-                CommandDialNode(
-                    id: "common.esc",
-                    title: "Esc",
-                    symbolName: "escape",
-                    shortText: "Esc",
-                    action: .sendKey(.escape)
-                ),
-                CommandDialNode(
-                    id: "common.tab",
-                    title: "Tab",
-                    symbolName: "arrow.right.to.line",
-                    shortText: "Tab",
-                    action: .sendKey(.tab)
-                ),
-                CommandDialNode(
-                    id: "common.shift_tab",
-                    title: "Shift+Tab",
-                    symbolName: "arrow.left.to.line",
-                    shortText: "⇧Tab",
-                    action: .sendKey(.shiftTab)
-                ),
-                CommandDialNode(
-                    id: "common.ctrl_c",
-                    title: "Ctrl+C",
-                    symbolName: "xmark.octagon",
-                    shortText: "^C",
-                    action: .sendKey(.ctrlC)
-                ),
-                CommandDialNode(
-                    id: "common.ctrl_d",
-                    title: "Ctrl+D",
-                    symbolName: "eject",
-                    shortText: "^D",
-                    action: .sendKey(.ctrlD)
-                ),
-                CommandDialNode(
-                    id: "common.ctrl_z",
-                    title: "Ctrl+Z",
-                    symbolName: "pause.circle",
-                    shortText: "^Z",
-                    action: .sendKey(.ctrlZ)
-                ),
-                CommandDialNode(
-                    id: "common.enter",
-                    title: "Enter",
-                    symbolName: "return",
-                    shortText: "↵",
-                    action: .sendKey(.enter)
-                )
-            ]
-        ),
-        CommandDialNode(
-            id: "keyboard",
-            title: "Keyboard",
-            symbolName: "keyboard",
-            action: .toggleKeyboard
-        )
-    ]
+    /// Reusable Tmux submenu node (`Windows`, `Panes`, `Detach`).
+    public static let tmuxSubmenuNode = CommandDialNode(
+        id: "tmux",
+        title: "Tmux",
+        symbolName: "rectangle.split.2x2",
+        shortText: "Tmux",
+        children: [
+            CommandDialNode(
+                id: "tmux.windows",
+                title: "Windows",
+                symbolName: "macwindow.on.rectangle",
+                children: [
+                    CommandDialNode(
+                        id: "tmux.windows.list",
+                        title: "List",
+                        symbolName: "list.bullet.rectangle",
+                        action: .tmux(.listWindows)
+                    ),
+                    CommandDialNode(
+                        id: "tmux.windows.new",
+                        title: "New",
+                        symbolName: "plus",
+                        action: .tmux(.newWindow)
+                    ),
+                    CommandDialNode(
+                        id: "tmux.windows.next",
+                        title: "Next",
+                        symbolName: "chevron.right",
+                        action: .tmux(.nextWindow)
+                    ),
+                    CommandDialNode(
+                        id: "tmux.windows.prev",
+                        title: "Prev",
+                        symbolName: "chevron.left",
+                        action: .tmux(.previousWindow)
+                    )
+                ]
+            ),
+            CommandDialNode(
+                id: "tmux.panes",
+                title: "Panes",
+                symbolName: "rectangle.split.2x1",
+                children: [
+                    CommandDialNode(
+                        id: "tmux.panes.split_h",
+                        title: "Split H",
+                        symbolName: "rectangle.split.1x2",
+                        action: .tmux(.splitHorizontal)
+                    ),
+                    CommandDialNode(
+                        id: "tmux.panes.split_v",
+                        title: "Split V",
+                        symbolName: "rectangle.split.2x1",
+                        action: .tmux(.splitVertical)
+                    ),
+                    CommandDialNode(
+                        id: "tmux.panes.focus",
+                        title: "Focus",
+                        symbolName: "arrow.triangle.swap",
+                        action: .tmux(.nextPane)
+                    )
+                ]
+            ),
+            CommandDialNode(
+                id: "tmux.detach",
+                title: "Detach",
+                symbolName: "rectangle.portrait.and.arrow.right",
+                action: .tmux(.detach)
+            )
+        ]
+    )
+
+    /// Builds the root dial hierarchy with the user's chosen customizable tile in slot 2.
+    public static func rootNodes(customSlot: CommandDialCustomSlot) -> [CommandDialNode] {
+        [
+            CommandDialNode(
+                id: "voice",
+                title: "Voice",
+                symbolName: "mic.fill",
+                action: .openVoice
+            ),
+            customSlot.dialNode,
+            CommandDialNode(
+                id: "input",
+                title: "Input",
+                symbolName: "doc.on.clipboard",
+                children: [
+                    CommandDialNode(
+                        id: "input.image",
+                        title: "Image",
+                        symbolName: "photo.badge.plus",
+                        action: .uploadImage
+                    ),
+                    CommandDialNode(
+                        id: "input.paste",
+                        title: "Paste",
+                        symbolName: "doc.on.clipboard.fill",
+                        action: .pasteClipboard
+                    ),
+                    CommandDialNode(
+                        id: "input.snippets",
+                        title: "Snippets",
+                        symbolName: "curlybraces",
+                        action: .openSnippets
+                    )
+                ]
+            ),
+            CommandDialNode(
+                id: "common_keys",
+                title: "Common keys",
+                symbolName: "asterisk",
+                children: [
+                    CommandDialNode(
+                        id: "common.esc",
+                        title: "Esc",
+                        symbolName: "escape",
+                        shortText: "Esc",
+                        action: .sendKey(.escape)
+                    ),
+                    CommandDialNode(
+                        id: "common.tab",
+                        title: "Tab",
+                        symbolName: "arrow.right.to.line",
+                        shortText: "Tab",
+                        action: .sendKey(.tab)
+                    ),
+                    CommandDialNode(
+                        id: "common.shift_tab",
+                        title: "Shift+Tab",
+                        symbolName: "arrow.left.to.line",
+                        shortText: "⇧Tab",
+                        action: .sendKey(.shiftTab)
+                    ),
+                    CommandDialNode(
+                        id: "common.ctrl_c",
+                        title: "Ctrl+C",
+                        symbolName: "xmark.octagon",
+                        shortText: "^C",
+                        action: .sendKey(.ctrlC)
+                    ),
+                    CommandDialNode(
+                        id: "common.ctrl_d",
+                        title: "Ctrl+D",
+                        symbolName: "eject",
+                        shortText: "^D",
+                        action: .sendKey(.ctrlD)
+                    ),
+                    CommandDialNode(
+                        id: "common.ctrl_z",
+                        title: "Ctrl+Z",
+                        symbolName: "pause.circle",
+                        shortText: "^Z",
+                        action: .sendKey(.ctrlZ)
+                    ),
+                    CommandDialNode(
+                        id: "common.enter",
+                        title: "Enter",
+                        symbolName: "return",
+                        shortText: "↵",
+                        action: .sendKey(.enter)
+                    )
+                ]
+            ),
+            CommandDialNode(
+                id: "keyboard",
+                title: "Keyboard",
+                symbolName: "keyboard",
+                action: .toggleKeyboard
+            )
+        ]
+    }
+
+    /// Canonical SSHHIP-inspired Pocketshell root dial hierarchy (with `tmux` in slot 2).
+    public static let defaultRootNodes: [CommandDialNode] = rootNodes(customSlot: .tmux)
 }
 
 /// Pure-Swift hierarchical navigation state machine driving `CommandDialView`.

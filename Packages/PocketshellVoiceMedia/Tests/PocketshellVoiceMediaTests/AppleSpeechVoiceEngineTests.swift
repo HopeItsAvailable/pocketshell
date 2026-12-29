@@ -265,6 +265,7 @@ private final class FakeRecognitionRequest: SpeechRecognitionRequestProtocol, @u
         var shouldReportPartialResults = false
         var addsPunctuation = false
         var requiresOnDeviceRecognition = false
+        var contextualStrings: [String] = []
         var appendedBufferCount = 0
         var endAudioCount = 0
         var lastTask: FakeRecognitionTask?
@@ -308,6 +309,19 @@ private final class FakeRecognitionRequest: SpeechRecognitionRequestProtocol, @u
         set {
             lock.lock()
             state.requiresOnDeviceRecognition = newValue
+            lock.unlock()
+        }
+    }
+
+    var contextualStrings: [String] {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return state.contextualStrings
+        }
+        set {
+            lock.lock()
+            state.contextualStrings = newValue
             lock.unlock()
         }
     }
@@ -651,6 +665,10 @@ final class AppleSpeechVoiceEngineTests: XCTestCase {
         XCTAssertTrue(request.requiresOnDeviceRecognition)
         XCTAssertTrue(request.shouldReportPartialResults)
         XCTAssertTrue(request.addsPunctuation)
+        XCTAssertTrue(request.contextualStrings.contains("tmux"))
+        XCTAssertTrue(request.contextualStrings.contains("herdr"))
+        XCTAssertTrue(request.contextualStrings.contains("agy"))
+        XCTAssertTrue(request.contextualStrings.contains("Pocketshell"))
         XCTAssertTrue(audioSession.isActive)
         XCTAssertTrue(audioEngine.isRunning)
         XCTAssertTrue(audioEngine.hasTapInstalled)
