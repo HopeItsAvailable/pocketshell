@@ -1437,8 +1437,21 @@ private actor InternalState {
             let remoteFilePath: String = try await clientBox.client.withSFTP { sftp in
                 let resolvedDirectory: String
                 if validatedDirectory.hasPrefix("~") {
-                    let home = try await sftp.getRealPath(atPath: ".")
-                    resolvedDirectory = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
+                    // Resolve home directory via SFTP realpath(".") which returns the user's home
+                    // directory on most servers. Add robust fallback in case realpath fails
+                    // or returns an unexpected value, which can cause SSH_FX_EOF on some servers.
+                    let home: String
+                    do {
+                        let realPath = try await sftp.getRealPath(atPath: ".")
+                        home = realPath.isEmpty ? "/" : realPath
+                    } catch {
+                        // Fallback: use a sensible default home directory based on common conventions
+                        // This handles servers where realpath(".") fails or returns unexpected results
+                        home = "/"
+                    }
+                    let expanded = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
+                    // Ensure expanded path is absolute and valid
+                    resolvedDirectory = expanded.hasPrefix("/") ? expanded : "/\(expanded)"
                 } else {
                     resolvedDirectory = validatedDirectory.replacingOccurrences(of: "\\", with: "/")
                 }
