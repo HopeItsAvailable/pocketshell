@@ -1436,22 +1436,16 @@ private actor InternalState {
         do {
             let remoteFilePath: String = try await clientBox.client.withSFTP { sftp in
                 let resolvedDirectory: String
-                if validatedDirectory.hasPrefix("~") {
+                if validatedDirectory.hasPrefix("~/") || validatedDirectory == "~" {
                     // Resolve home directory via SFTP realpath(".") which returns the user's home
-                    // directory on most servers. Add robust fallback in case realpath fails
-                    // or returns an unexpected value, which can cause SSH_FX_EOF on some servers.
-                    let home: String
-                    do {
-                        let realPath = try await sftp.getRealPath(atPath: ".")
-                        home = realPath.isEmpty ? "/" : realPath
-                    } catch {
-                        // Fallback: use a sensible default home directory based on common conventions
-                        // This handles servers where realpath(".") fails or returns unexpected results
-                        home = "/"
+                    // directory on most servers.
+                    let realPath = try await sftp.getRealPath(atPath: ".")
+                    guard !realPath.isEmpty else {
+                        throw CitadelSSHError.sftpUnavailable("Failed to determine remote home directory")
                     }
+                    let home = realPath
                     let expanded = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
-                    // Ensure expanded path is absolute and valid
-                    resolvedDirectory = expanded.hasPrefix("/") ? expanded : "/\(expanded)"
+                    resolvedDirectory = expanded
                 } else {
                     resolvedDirectory = validatedDirectory.replacingOccurrences(of: "\\", with: "/")
                 }

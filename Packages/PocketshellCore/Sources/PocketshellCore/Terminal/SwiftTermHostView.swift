@@ -431,20 +431,7 @@ internal final class PocketshellTerminalView: TerminalView {
         }
     }
 
-    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
-        if action == #selector(UIResponderStandardEditActions.copy(_:)) {
-            return hasSelectedText || hasActiveSelection
-        }
-        if action == #selector(UIResponderStandardEditActions.paste(_:)) {
-            return UIPasteboard.general.hasStrings
-        }
-        return super.canPerformAction(action, withSender: sender)
-    }
-
     override func copy(_ sender: Any?) {
-        if let range = selectedTextRange, let text = text(in: range), !text.isEmpty {
-            UIPasteboard.general.string = text
-        }
         super.copy(sender)
         endInlineSelectionIfNeeded()
     }
