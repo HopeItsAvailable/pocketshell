@@ -12,7 +12,7 @@ Open-source iOS 17+ SSH terminal app built for **one-handed mobile workflows** w
 - **Customizable 1-Finger Controls & Direct Inline Selection**:
   - **Configurable Hold-on-Screen Zones**: Choose where a 1-finger hold triggers the directional **Arrow Trackpad** (`↑ ↓ ← →`) vs direct **native inline iOS text selection** at the touch point (e.g., *Right Half Arrows / Left Select*, *Left Half Arrows / Right Select*, *Top Half Arrows / Bottom Select*, *Bottom Half Arrows / Top Select*, *Full Screen Arrows*, or *Off (Full Screen Select)*).
   - **Direct Inline Selection**: Holding 1 finger outside the Arrow Zone selects text directly on the terminal canvas with native iOS drag handles and Copy menu — no popup sheet or mode toggle required.
-  - **Customizable Radial `⌘` Control Dial**: Swap the customizable tile slot between **Tmux** (default), **Snippets**, **Paste**, and **Arrow Pad**, alongside `Voice`, `Input` (`Image` / `Paste` / `Snippets`), `Common keys`, and synced 1-tap `Keyboard` toggle.
+  - **Customizable Radial `⌘` Control Dial**: Swap the customizable tile slot between **Tmux** (default), **Snippets**, **Paste**, **Arrow Pad**, and **Clear**, alongside `Voice`, `Input` (`Image` / `Paste` / `Snippets`), `Common keys`, and synced 1-tap `Keyboard` toggle.
 - **Multi-Line TUI & OSC 8 Wrapped URL Detector**:
   - Reconstructs `http://` / `https://` links wrapped across 2–4 rows — including indented lists, box-bordered panes, and wide prose-margin TUI wraps (`agy`, `herdr`, `tmux`) — while respecting split-pane borders (`│`) and always confirming in `URLConfirmationSheet` before opening Safari.
 - **1-Tap SFTP Image Upload**:

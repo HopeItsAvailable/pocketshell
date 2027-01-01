@@ -136,7 +136,7 @@ public struct SettingsView: View {
         } header: {
             sectionHeader("RADIAL CONTROL DIAL")
         } footer: {
-            Text("Choose which action appears in the customizable slot of the bottom-right ⌘ dial (Tmux, Snippets, Paste, or Arrow Pad).")
+            Text("Choose which action appears in the customizable slot of the bottom-right ⌘ dial (Tmux, Snippets, Paste, Arrow Pad, or Clear).")
                 .font(ObsidianTheme.captionFont)
                 .foregroundStyle(ObsidianTheme.textMuted)
         }
