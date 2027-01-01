@@ -40,6 +40,7 @@ public enum CommandDialCustomSlot: String, CaseIterable, Identifiable, Equatable
     case snippets
     case pasteClipboard
     case arrowPad
+    case clearPrompt
 
     public var id: String { rawValue }
 
@@ -59,6 +60,8 @@ public enum CommandDialCustomSlot: String, CaseIterable, Identifiable, Equatable
             return "Paste"
         case .arrowPad:
             return "Arrow Pad"
+        case .clearPrompt:
+            return "Clear"
         }
     }
 
@@ -115,6 +118,14 @@ public enum CommandDialCustomSlot: String, CaseIterable, Identifiable, Equatable
                         action: .sendKey(.arrowRight)
                     )
                 ]
+            )
+        case .clearPrompt:
+            return CommandDialNode(
+                id: "custom.clear_prompt",
+                title: "Clear",
+                symbolName: "arrow.counterclockwise",
+                shortText: "Clr",
+                action: .sendKey(.character("\u{15}"))
             )
         }
     }

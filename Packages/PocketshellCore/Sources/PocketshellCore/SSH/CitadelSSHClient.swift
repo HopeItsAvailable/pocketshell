@@ -1436,9 +1436,16 @@ private actor InternalState {
         do {
             let remoteFilePath: String = try await clientBox.client.withSFTP { sftp in
                 let resolvedDirectory: String
-                if validatedDirectory.hasPrefix("~") {
-                    let home = try await sftp.getRealPath(atPath: ".")
-                    resolvedDirectory = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
+                if validatedDirectory.hasPrefix("~/") || validatedDirectory == "~" {
+                    // Resolve home directory via SFTP realpath(".") which returns the user's home
+                    // directory on most servers.
+                    let realPath = try await sftp.getRealPath(atPath: ".")
+                    guard !realPath.isEmpty else {
+                        throw CitadelSSHError.sftpUnavailable("Failed to determine remote home directory")
+                    }
+                    let home = realPath
+                    let expanded = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
+                    resolvedDirectory = expanded
                 } else {
                     resolvedDirectory = validatedDirectory.replacingOccurrences(of: "\\", with: "/")
                 }
