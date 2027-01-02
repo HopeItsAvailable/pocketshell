@@ -73,7 +73,7 @@ public enum HostPreset: String, CaseIterable, Identifiable, Equatable, Hashable,
                 authKind: .generatedEd25519,
                 publicKey: existingPublicKey ?? "",
                 startupCommand: "tmux attach || tmux",
-                remoteUploadDirectory: "/home/user/.term-uploads",
+                remoteUploadDirectory: "~/.term-uploads",
                 sftpRewriteSourcePrefix: "",
                 sftpRewriteTargetPrefix: "",
                 themeID: TerminalThemePreset.dracula.id

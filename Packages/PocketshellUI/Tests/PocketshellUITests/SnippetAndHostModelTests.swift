@@ -50,6 +50,7 @@ final class SnippetAndHostModelTests: XCTestCase {
 
         let wslDraft = HostPreset.windowsWSL2.makeDraft()
         XCTAssertTrue(wslDraft.isValid)
+        XCTAssertEqual(wslDraft.remoteUploadDirectory, "~/.term-uploads")
         let wslCard = wslDraft.toHostCardModel()
         XCTAssertEqual(wslCard.addressDisplay, "user@your-workstation.ts.net:2222")
         XCTAssertEqual(wslCard.subtitleDisplay, "Key · tmux")

@@ -4,62 +4,62 @@ import XCTest
 import PocketshellUI
 
 final class AppVersionInfoTests: XCTestCase {
-    func testDefaultVersionIs050Semver() {
-        XCTAssertEqual(AppVersionInfo.fallbackVersion, "0.5.0")
-        XCTAssertEqual(AppVersionInfo.marketingVersion(from: nil), "0.5.0")
-        XCTAssertEqual(AppVersionInfo.marketingVersion(from: [:]), "0.5.0")
+    func testDefaultVersionIs051Semver() {
+        XCTAssertEqual(AppVersionInfo.fallbackVersion, "0.5.1")
+        XCTAssertEqual(AppVersionInfo.marketingVersion(from: nil), "0.5.1")
+        XCTAssertEqual(AppVersionInfo.marketingVersion(from: [:]), "0.5.1")
     }
 
     func testFormattingIncludesBuildWhenPresent() {
         XCTAssertEqual(
-            AppVersionInfo.displayString(version: "0.5.0", build: "1"),
-            "Pocketshell v0.5.0 (Build 1)"
+            AppVersionInfo.displayString(version: "0.5.1", build: "1"),
+            "Pocketshell v0.5.1 (Build 1)"
         )
         XCTAssertEqual(
-            AppVersionInfo.displayString(version: "0.5.0", build: "42"),
-            "Pocketshell v0.5.0 (Build 42)"
+            AppVersionInfo.displayString(version: "0.5.1", build: "42"),
+            "Pocketshell v0.5.1 (Build 42)"
         )
     }
 
     func testFormattingOmitsEmptyBuild() {
         XCTAssertEqual(
-            AppVersionInfo.displayString(version: "0.5.0", build: ""),
-            "Pocketshell v0.5.0"
+            AppVersionInfo.displayString(version: "0.5.1", build: ""),
+            "Pocketshell v0.5.1"
         )
         XCTAssertEqual(
-            AppVersionInfo.displayString(version: "0.5.0", build: "   "),
-            "Pocketshell v0.5.0"
+            AppVersionInfo.displayString(version: "0.5.1", build: "   "),
+            "Pocketshell v0.5.1"
         )
     }
 
     func testFormattingTrimsWhitespaceAndFallsBackForBlankVersion() {
         XCTAssertEqual(
-            AppVersionInfo.displayString(version: " 0.5.0 ", build: " 7 "),
-            "Pocketshell v0.5.0 (Build 7)"
+            AppVersionInfo.displayString(version: " 0.5.1 ", build: " 7 "),
+            "Pocketshell v0.5.1 (Build 7)"
         )
         XCTAssertEqual(
             AppVersionInfo.displayString(version: "", build: "1"),
-            "Pocketshell v0.5.0 (Build 1)"
+            "Pocketshell v0.5.1 (Build 1)"
         )
         XCTAssertEqual(
             AppVersionInfo.displayString(version: "   ", build: ""),
-            "Pocketshell v0.5.0"
+            "Pocketshell v0.5.1"
         )
     }
 
     func testReadingFromCustomInfoDictionary() {
         let dictionary: [String: Any] = [
-            "CFBundleShortVersionString": "0.5.0",
+            "CFBundleShortVersionString": "0.5.1",
             "CFBundleVersion": "1"
         ]
-        XCTAssertEqual(AppVersionInfo.marketingVersion(from: dictionary), "0.5.0")
+        XCTAssertEqual(AppVersionInfo.marketingVersion(from: dictionary), "0.5.1")
         XCTAssertEqual(AppVersionInfo.buildNumber(from: dictionary), "1")
         XCTAssertEqual(
             AppVersionInfo.displayString(
                 version: AppVersionInfo.marketingVersion(from: dictionary),
                 build: AppVersionInfo.buildNumber(from: dictionary)
             ),
-            "Pocketshell v0.5.0 (Build 1)"
+            "Pocketshell v0.5.1 (Build 1)"
         )
     }
 
@@ -68,7 +68,7 @@ final class AppVersionInfoTests: XCTestCase {
             "CFBundleShortVersionString": "",
             "CFBundleVersion": 123
         ]
-        XCTAssertEqual(AppVersionInfo.marketingVersion(from: dictionary), "0.5.0")
+        XCTAssertEqual(AppVersionInfo.marketingVersion(from: dictionary), "0.5.1")
         XCTAssertEqual(AppVersionInfo.buildNumber(from: dictionary), "")
     }
 

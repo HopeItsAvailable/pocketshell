@@ -295,10 +295,16 @@ internal final class PocketshellTerminalView: TerminalView {
     private var wheelScrollDelegate: WheelScrollGestureDelegate?
     internal private(set) var inlineSelectionLongPressGesture: UILongPressGestureRecognizer?
     private var inlineSelectionDelegate: InlineSelectionGestureDelegate?
+    internal private(set) var editMenuInteraction: UIEditMenuInteraction?
+    private var editMenuDelegate: InlineSelectionEditMenuDelegate?
     internal private(set) weak var activeSelectionPanGesture: UIPanGestureRecognizer?
     internal private(set) var isInlineSelectionActive = false
     private var savedAllowMouseReporting: Bool?
     private var lastSelectionEndedUptime: TimeInterval = 0
+    private var lastSelectionMenuAnchorPoint: CGPoint?
+    private var menuPresentationGeneration: UInt64 = 0
+
+    internal static let inlineSelectionMenuIdentifier = "pocketshell.terminal.inlineSelection"
 
     override init(frame: CGRect, font: UIFont? = nil, options: TerminalOptions) {
         super.init(frame: frame, font: font, options: options)
@@ -387,6 +393,12 @@ internal final class PocketshellTerminalView: TerminalView {
         inlineSelectionLongPressGesture = inlineLongPress
         super.addGestureRecognizer(inlineLongPress)
 
+        let menuDelegate = InlineSelectionEditMenuDelegate(terminalView: self)
+        let menuInteraction = UIEditMenuInteraction(delegate: menuDelegate)
+        editMenuDelegate = menuDelegate
+        editMenuInteraction = menuInteraction
+        addInteraction(menuInteraction)
+
         panGestureRecognizer.addTarget(
             self,
             action: #selector(handleScrollViewPanStateChange(_:))
@@ -398,28 +410,48 @@ internal final class PocketshellTerminalView: TerminalView {
 
     override func addGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
         if isConfiguredForPocketshell,
-           type(of: gestureRecognizer) == UIPanGestureRecognizer.self,
-           gestureRecognizer !== wheelScrollPanGesture {
-            if hasActiveSelection {
-                // Allow SwiftTerm's `panSelectionGesture` while text selection is active so the
-                // user can smoothly drag the start/end selection handles.
-                activeSelectionPanGesture = gestureRecognizer as? UIPanGestureRecognizer
-                super.addGestureRecognizer(gestureRecognizer)
-                updateScrollInteractionMode()
+           let pan = gestureRecognizer as? UIPanGestureRecognizer,
+           pan !== panGestureRecognizer,
+           pan !== wheelScrollPanGesture {
+            let isSwiftTermPan = type(of: pan) == UIPanGestureRecognizer.self
+                || String(reflecting: type(of: pan)).contains("TerminalSelectionPanGestureRecognizer")
+            if isSwiftTermPan {
+                if hasActiveSelection {
+                    // Allow SwiftTerm's `panSelectionGesture` (plain UIPanGestureRecognizer on
+                    // SwiftTerm 1.21 or TerminalSelectionPanGestureRecognizer on 1.99+) while text
+                    // selection is active so the user can smoothly drag the selection handles.
+                    if activeSelectionPanGesture !== pan {
+                        activeSelectionPanGesture?.removeTarget(
+                            self,
+                            action: #selector(handleSelectionPanStateChange(_:))
+                        )
+                        activeSelectionPanGesture = pan
+                        pan.addTarget(
+                            self,
+                            action: #selector(handleSelectionPanStateChange(_:))
+                        )
+                    }
+                    super.addGestureRecognizer(gestureRecognizer)
+                    updateScrollInteractionMode()
+                    return
+                }
+                // Block SwiftTerm's dynamically added `panMouseGesture` (mouse-drag selection)
+                // while preserving UIKit scroll-view recognizers, pinch-to-zoom, taps, and
+                // `wheelScrollPanGesture`.
                 return
             }
-            // Block SwiftTerm's dynamically added `panMouseGesture` (mouse-drag selection)
-            // while preserving UIKit scroll-view recognizers, pinch-to-zoom, taps, and
-            // `wheelScrollPanGesture`.
-            return
         }
         super.addGestureRecognizer(gestureRecognizer)
     }
 
     override func removeGestureRecognizer(_ gestureRecognizer: UIGestureRecognizer) {
-        super.removeGestureRecognizer(gestureRecognizer)
         if gestureRecognizer === activeSelectionPanGesture {
+            activeSelectionPanGesture?.removeTarget(
+                self,
+                action: #selector(handleSelectionPanStateChange(_:))
+            )
             activeSelectionPanGesture = nil
+            super.removeGestureRecognizer(gestureRecognizer)
             if isConfiguredForPocketshell {
                 if !hasActiveSelection {
                     endInlineSelectionIfNeeded()
@@ -428,17 +460,39 @@ internal final class PocketshellTerminalView: TerminalView {
                     scheduleScrollStatePublish()
                 }
             }
+            return
         }
+        super.removeGestureRecognizer(gestureRecognizer)
     }
 
     override func copy(_ sender: Any?) {
+        dismissInlineEditMenu()
         super.copy(sender)
         endInlineSelectionIfNeeded()
     }
 
     override func paste(_ sender: Any?) {
+        dismissInlineEditMenu()
         super.paste(sender)
         endInlineSelectionIfNeeded()
+    }
+
+    override func selectAll(_ sender: Any?) {
+        dismissInlineEditMenu()
+        if !isInlineSelectionActive {
+            savedAllowMouseReporting = allowMouseReporting
+            allowMouseReporting = false
+            isInlineSelectionActive = true
+        }
+        super.selectAll(sender)
+        guard hasActiveSelection else {
+            endInlineSelectionIfNeeded()
+            return
+        }
+        updateScrollInteractionMode()
+        scheduleScrollStatePublish()
+        let anchor = CGPoint(x: bounds.midX, y: bounds.minY + min(48, bounds.height * 0.25))
+        scheduleInlineSelectionEditMenu(near: anchor)
     }
 
     override func selectionChanged(source: Terminal) {
@@ -460,7 +514,11 @@ internal final class PocketshellTerminalView: TerminalView {
             allowMouseReporting = false
             isInlineSelectionActive = true
         }
+        // Populate SwiftTerm's internal `lastLongSelect` grid coordinate, then immediately hide
+        // the pre-selection legacy UIMenuController before `select(nil)` activates selection so
+        // UIKit never leaves a stale "Paste | Select | Select All" menu visible without "Copy".
         showStandardContextMenu(at: point)
+        dismissLegacyMenuController()
         select(nil)
         if !hasActiveSelection {
             endInlineSelectionIfNeeded()
@@ -468,9 +526,12 @@ internal final class PocketshellTerminalView: TerminalView {
         }
         updateScrollInteractionMode()
         scheduleScrollStatePublish()
+        scheduleInlineSelectionEditMenu(near: point)
     }
 
     internal func endInlineSelectionIfNeeded() {
+        dismissInlineEditMenu()
+        lastSelectionMenuAnchorPoint = nil
         let wasSelecting = isInlineSelectionActive || activeSelectionPanGesture != nil
         if isInlineSelectionActive {
             isInlineSelectionActive = false
@@ -484,6 +545,110 @@ internal final class PocketshellTerminalView: TerminalView {
         }
         updateScrollInteractionMode()
         scheduleScrollStatePublish()
+    }
+
+    internal func makeInlineSelectionEditMenu() -> UIMenu? {
+        var actions: [UIMenuElement] = []
+        if hasActiveSelection {
+            actions.append(
+                UIAction(
+                    title: "Copy",
+                    identifier: UIAction.Identifier("pocketshell.terminal.copy")
+                ) { [weak self] _ in
+                    self?.copy(nil)
+                }
+            )
+        }
+        actions.append(
+            UIAction(
+                title: "Select All",
+                identifier: UIAction.Identifier("pocketshell.terminal.selectAll")
+            ) { [weak self] _ in
+                self?.selectAll(nil)
+            }
+        )
+        actions.append(
+            UIAction(
+                title: "Paste",
+                identifier: UIAction.Identifier("pocketshell.terminal.paste")
+            ) { [weak self] _ in
+                self?.paste(nil)
+            }
+        )
+        return UIMenu(children: actions)
+    }
+
+    internal func inlineSelectionMenuTargetRect(for sourcePoint: CGPoint) -> CGRect {
+        let cellHeight = estimatedCellSize(for: getTerminal()).height
+        let minX = bounds.minX + min(8, bounds.width * 0.5)
+        let maxX = max(minX, bounds.maxX - 8)
+        let minY = bounds.minY + min(8, bounds.height * 0.5)
+        let maxY = max(minY, bounds.maxY - 8)
+        let clampedX = min(max(sourcePoint.x, minX), maxX)
+        let clampedY = min(max(sourcePoint.y, minY), maxY)
+        return CGRect(
+            x: max(bounds.minX, clampedX - 1),
+            y: max(bounds.minY, clampedY - cellHeight * 0.5),
+            width: 2,
+            height: max(16, cellHeight)
+        )
+    }
+
+    private func scheduleInlineSelectionEditMenu(near point: CGPoint) {
+        lastSelectionMenuAnchorPoint = point
+        menuPresentationGeneration &+= 1
+        let generation = menuPresentationGeneration
+        // Enqueue on DispatchQueue.main so this runs after SwiftTerm's own `DispatchQueue.main.async`
+        // legacy `UIMenuController` presentation inside `select(_:)`, dismissing any stale legacy
+        // menu before presenting the iOS 16+ `UIEditMenuInteraction` with Copy.
+        DispatchQueue.main.async { [weak self] in
+            Task { @MainActor in
+                guard let self,
+                      self.menuPresentationGeneration == generation,
+                      self.hasActiveSelection else {
+                    return
+                }
+                self.dismissLegacyMenuController()
+                let anchor = self.lastSelectionMenuAnchorPoint ?? point
+                let configuration = UIEditMenuConfiguration(
+                    identifier: Self.inlineSelectionMenuIdentifier,
+                    sourcePoint: anchor
+                )
+                self.editMenuInteraction?.presentEditMenu(with: configuration)
+            }
+        }
+    }
+
+    private func dismissInlineEditMenu() {
+        menuPresentationGeneration &+= 1
+        editMenuInteraction?.dismissMenu()
+        dismissLegacyMenuController()
+    }
+
+    private func dismissLegacyMenuController() {
+        UIMenuController.shared.hideMenu()
+    }
+
+    @objc private func handleSelectionPanStateChange(_ gesture: UIPanGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            dismissInlineEditMenu()
+        case .ended:
+            dismissLegacyMenuController()
+            if hasActiveSelection {
+                let location = gesture.location(in: self)
+                scheduleInlineSelectionEditMenu(near: location)
+            } else {
+                endInlineSelectionIfNeeded()
+            }
+        case .cancelled, .failed:
+            dismissInlineEditMenu()
+            if !hasActiveSelection {
+                endInlineSelectionIfNeeded()
+            }
+        default:
+            break
+        }
     }
 
     @objc private func handleInlineSelectionLongPress(_ gesture: UILongPressGestureRecognizer) {
@@ -782,6 +947,30 @@ private final class InlineSelectionGestureDelegate: NSObject, UIGestureRecognize
         shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer
     ) -> Bool {
         false
+    }
+}
+
+@MainActor
+private final class InlineSelectionEditMenuDelegate: NSObject, UIEditMenuInteractionDelegate {
+    weak var terminalView: PocketshellTerminalView?
+
+    init(terminalView: PocketshellTerminalView) {
+        self.terminalView = terminalView
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        menuFor configuration: UIEditMenuConfiguration,
+        suggestedActions: [UIMenuElement]
+    ) -> UIMenu? {
+        terminalView?.makeInlineSelectionEditMenu()
+    }
+
+    func editMenuInteraction(
+        _ interaction: UIEditMenuInteraction,
+        targetRectFor configuration: UIEditMenuConfiguration
+    ) -> CGRect {
+        terminalView?.inlineSelectionMenuTargetRect(for: configuration.sourcePoint) ?? .null
     }
 }
 

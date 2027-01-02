@@ -425,6 +425,101 @@ final class TerminalScrollEngineTests: XCTestCase {
     }
 
     @MainActor
+    func testInlineSelectionEditMenuExposesCopyAndCopiesSelectedTextToPasteboard() throws {
+        let font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
+        let options = TerminalOptions(termName: "xterm-256color", scrollback: 500)
+        let view = PocketshellTerminalView(
+            frame: CGRect(x: 0, y: 0, width: 360, height: 320),
+            font: font,
+            options: options
+        )
+        view.allowMouseReporting = true
+        let bridge = TerminalViewBridge()
+        bridge.attach(view)
+        view.layoutIfNeeded()
+
+        // Verify modern UIEditMenuInteraction is installed on PocketshellTerminalView.
+        let editMenuInteraction = try XCTUnwrap(view.editMenuInteraction)
+        XCTAssertTrue(view.interactions.contains(where: { $0 === editMenuInteraction }))
+
+        // Before selection, Copy must not appear in either canPerformAction or the edit menu.
+        XCTAssertFalse(view.hasActiveSelection)
+        XCTAssertFalse(
+            view.canPerformAction(
+                #selector(UIResponderStandardEditActions.copy(_:)),
+                withSender: nil
+            )
+        )
+        let idleMenu = try XCTUnwrap(view.makeInlineSelectionEditMenu())
+        let idleTitles = idleMenu.children.compactMap { ($0 as? UIAction)?.title }
+        XCTAssertFalse(idleTitles.contains("Copy"))
+        XCTAssertEqual(idleTitles, ["Select All", "Paste"])
+
+        // Feed selectable content and begin inline selection over `pocketshell-inline-token`.
+        bridge.feed("\u{1B}[?1049h\u{1B}[?1000h\u{1B}[?1006h")
+        bridge.feed("pocketshell-inline-token ready\r\n")
+        bridge.refreshScrollState()
+
+        view.beginInlineSelection(at: CGPoint(x: 24, y: 8))
+        XCTAssertTrue(view.hasActiveSelection)
+        XCTAssertTrue(
+            view.canPerformAction(
+                #selector(UIResponderStandardEditActions.copy(_:)),
+                withSender: nil
+            )
+        )
+
+        // With active selection, Copy must be the very first action in UIEditMenuInteraction
+        // (never the stale pre-selection "Paste | Select | Select All" menu).
+        let activeMenu = try XCTUnwrap(view.makeInlineSelectionEditMenu())
+        let activeActions = activeMenu.children.compactMap { $0 as? UIAction }
+        XCTAssertEqual(activeActions.map(\.title), ["Copy", "Select All", "Paste"])
+
+        // Menu target rect must stay clamped within the terminal view bounds.
+        let clampedRect = view.inlineSelectionMenuTargetRect(for: CGPoint(x: -50, y: 900))
+        XCTAssertGreaterThanOrEqual(clampedRect.minX, view.bounds.minX)
+        XCTAssertLessThanOrEqual(clampedRect.maxX, view.bounds.maxX)
+        XCTAssertGreaterThanOrEqual(clampedRect.minY, view.bounds.minY)
+        XCTAssertGreaterThan(clampedRect.height, 0)
+
+        // Probe whether simulator pasteboard is writable in this test host, then trigger the
+        // actual Copy UIAction and verify clipboard extraction + clean selection teardown.
+        let probeSentinel = "__pocketshell_copy_probe__"
+        UIPasteboard.general.string = probeSentinel
+        let pasteboardWritable = (UIPasteboard.general.string == probeSentinel)
+
+        let copyAction = try XCTUnwrap(activeActions.first)
+        XCTAssertEqual(copyAction.title, "Copy")
+        copyAction.performWithSender(nil, target: nil)
+
+        XCTAssertFalse(view.hasActiveSelection)
+        XCTAssertFalse(view.isInlineSelectionActive)
+        XCTAssertTrue(view.allowMouseReporting)
+        XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
+        if pasteboardWritable {
+            XCTAssertEqual(UIPasteboard.general.string, "pocketshell-inline-token")
+        }
+
+        // Select All must also activate selection and expose Copy immediately.
+        view.selectAll(nil)
+        XCTAssertTrue(view.hasActiveSelection)
+        XCTAssertTrue(view.isInlineSelectionActive)
+        let selectAllMenu = try XCTUnwrap(view.makeInlineSelectionEditMenu())
+        XCTAssertEqual(
+            selectAllMenu.children.compactMap { ($0 as? UIAction)?.title }.first,
+            "Copy"
+        )
+
+        view.copy(nil)
+        XCTAssertFalse(view.hasActiveSelection)
+        XCTAssertTrue(view.allowMouseReporting)
+        if pasteboardWritable {
+            let copiedAll = UIPasteboard.general.string ?? ""
+            XCTAssertTrue(copiedAll.contains("pocketshell-inline-token"))
+        }
+    }
+
+    @MainActor
     func testApplyThemeSetsHighContrastSelectedTextForegroundAcrossAllCorePresets() throws {
         let font = UIFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let options = TerminalOptions(termName: "xterm-256color", scrollback: 500)

@@ -119,8 +119,9 @@ public enum RemotePathBuilder {
         return trimmed.replacingOccurrences(of: "\\", with: "/")
     }
 
-    /// Computes ordered ancestor directories for `mkdir -p` behavior, supporting both POSIX
-    /// (`/home/user/.term-uploads`) and Windows OpenSSH (`C:/Users/user/.term-uploads`) paths.
+    /// Computes ordered ancestor directories for `mkdir -p` behavior, supporting POSIX
+    /// (`/home/user/.term-uploads`), Windows OpenSSH (`C:/Users/user/.term-uploads`), and
+    /// leading-slash Windows OpenSSH (`/C:/Users/user/.term-uploads`) paths.
     public static func ancestorDirectories(for directory: String) -> [String] {
         let normalized = directory
             .replacingOccurrences(of: "\\", with: "/")
@@ -153,6 +154,19 @@ public enum RemotePathBuilder {
             return ancestors
         }
 
+        if chars.count >= 3 && chars[0] == "/" && chars[1].isLetter && chars[1].isASCII && chars[2] == ":" {
+            let drivePrefix = String(chars[0...2])
+            let remainder = String(trimmed.dropFirst(3))
+            let components = remainder.split(separator: "/", omittingEmptySubsequences: true)
+            var current = drivePrefix
+            var ancestors: [String] = []
+            for component in components {
+                current += "/\(component)"
+                ancestors.append(current)
+            }
+            return ancestors
+        }
+
         let isAbsolute = trimmed.hasPrefix("/")
         let components = trimmed.split(separator: "/", omittingEmptySubsequences: true)
         var current = ""
@@ -166,6 +180,35 @@ public enum RemotePathBuilder {
             ancestors.append(current)
         }
         return ancestors
+    }
+
+    /// Detects unedited v0.5.0 starter-preset upload paths (`/home/user/.term-uploads` or
+    /// `C:/Users/user/.term-uploads`) when the active SSH username is not `"user"`, returning
+    /// the placeholder home directory whose absence confirms the path is an unedited preset.
+    public static func legacyPresetPlaceholderHome(
+        for directory: String,
+        activeUsername: String?
+    ) -> String? {
+        guard let rawUsername = activeUsername?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawUsername.isEmpty,
+              rawUsername.caseInsensitiveCompare("user") != .orderedSame else {
+            return nil
+        }
+
+        var normalized = directory
+            .replacingOccurrences(of: "\\", with: "/")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        while normalized.count > 1 && normalized.hasSuffix("/") {
+            normalized.removeLast()
+        }
+
+        if normalized == "/home/user/.term-uploads" {
+            return "/home/user"
+        }
+        if normalized.caseInsensitiveCompare("C:/Users/user/.term-uploads") == .orderedSame {
+            return "C:/Users/user"
+        }
+        return nil
     }
 
     private static func containsControlCharacters(_ value: String) -> Bool {
@@ -764,11 +807,329 @@ private struct TTYStdinWriterBox: @unchecked Sendable {
     }
 }
 
+/// Abstract open SFTP file handle used by `SFTPUploadPipeline` (backed by `Citadel.SFTPFile` in production).
+internal protocol SFTPFileHandleProtocol: Sendable {
+    func write(_ data: Data, at offset: UInt64) async throws
+    func close() async throws
+}
+
+/// Abstract SFTP session used by `SFTPUploadPipeline` (backed by `Citadel.SFTPClient` in production).
+internal protocol SFTPSessionProtocol: Sendable {
+    func getRealPath(atPath path: String) async throws -> String
+    func getAttributes(at path: String) async throws -> SFTPFileAttributes
+    func createDirectory(atPath path: String) async throws
+    func openFile(filePath: String, flags: SFTPOpenFileFlags) async throws -> any SFTPFileHandleProtocol
+    func close() async throws
+}
+
+private final class CitadelSFTPFileHandle: SFTPFileHandleProtocol, @unchecked Sendable {
+    private let file: SFTPFile
+
+    init(_ file: SFTPFile) {
+        self.file = file
+    }
+
+    func write(_ data: Data, at offset: UInt64) async throws {
+        try await file.write(ByteBuffer(bytes: data), at: offset)
+    }
+
+    func close() async throws {
+        try await file.close()
+    }
+}
+
+private struct CitadelSFTPSession: SFTPSessionProtocol {
+    let client: SFTPClient
+
+    func getRealPath(atPath path: String) async throws -> String {
+        try await client.getRealPath(atPath: path)
+    }
+
+    func getAttributes(at path: String) async throws -> SFTPFileAttributes {
+        try await client.getAttributes(at: path)
+    }
+
+    func createDirectory(atPath path: String) async throws {
+        try await client.createDirectory(atPath: path)
+    }
+
+    func openFile(filePath: String, flags: SFTPOpenFileFlags) async throws -> any SFTPFileHandleProtocol {
+        let file = try await client.openFile(filePath: filePath, flags: flags)
+        return CitadelSFTPFileHandle(file)
+    }
+
+    func close() async throws {
+        try await client.close()
+    }
+}
+
+/// Formats Citadel SFTP protocol errors with the failing step, path, SFTP status code, and server message
+/// (avoiding Foundation's opaque `Citadel.SFTPMessage.Status error 1` NSError bridge string).
+internal enum SFTPErrorFormatter {
+    static func describe(_ error: Error, step: String, path: String? = nil) -> String {
+        let detail = describeUnderlying(error)
+        if let path, !path.isEmpty {
+            return "[\(step)] '\(path)': \(detail)"
+        }
+        return "[\(step)] \(detail)"
+    }
+
+    static func describeUnderlying(_ error: Error) -> String {
+        if let status = error as? SFTPMessage.Status {
+            return formatStatus(status)
+        }
+        if let sftpError = error as? SFTPError {
+            switch sftpError {
+            case .errorStatus(let status):
+                return formatStatus(status)
+            case .unknownMessage:
+                return "Unknown SFTP message from server."
+            case .invalidPayload(let type):
+                return "Invalid SFTP payload for \(type.description)."
+            case .invalidResponse:
+                return "Unexpected SFTP response from server."
+            case .noResponseTarget:
+                return "SFTP response did not match an active request."
+            case .connectionClosed:
+                return "SFTP channel closed unexpectedly."
+            case .missingResponse:
+                return "SFTP server did not respond before timeout."
+            case .fileHandleInvalid:
+                return "SFTP file handle is invalid or already closed."
+            case .unsupportedVersion(let version):
+                return "Unsupported SFTP protocol version \(version.rawValue)."
+            }
+        }
+        if let sshError = error as? CitadelSSHError {
+            return sshError.errorDescription ?? String(describing: sshError)
+        }
+        let localized = error.localizedDescription.trimmingCharacters(in: .whitespacesAndNewlines)
+        return localized.isEmpty ? String(describing: error) : localized
+    }
+
+    internal static func formatStatus(code: SFTPStatusCode, message: String) -> String {
+        let codeName = code.debugDescription
+        let trimmedMessage = message.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmedMessage.isEmpty {
+            return codeName
+        }
+        return "\(codeName) (\(trimmedMessage))"
+    }
+
+    private static func formatStatus(_ status: SFTPMessage.Status) -> String {
+        formatStatus(code: status.errorCode, message: status.message)
+    }
+}
+
+/// Deterministic, testable SFTP upload pipeline shared by `CitadelSSHClient` and unit tests.
+internal enum SFTPUploadPipeline {
+    static let defaultChunkSize = 16_384
+
+    static func upload(
+        using sftp: any SFTPSessionProtocol,
+        data: Data,
+        remoteDirectory: String,
+        filename: String,
+        activeUsername: String?,
+        chunkSize: Int = defaultChunkSize,
+        pathRewriteRule: PathRewriteRule?,
+        onProgress: (@Sendable (SFTPUploadProgress) -> Void)?
+    ) async throws -> SFTPUploadResult {
+        let validatedDirectory = try RemotePathBuilder.validateDirectory(remoteDirectory)
+        let validatedFilename = try RemotePathBuilder.validateFilename(filename)
+        let effectiveChunkSize = max(1, chunkSize)
+        let totalBytes = Int64(data.count)
+
+        let resolvedDirectory = try await resolveTargetDirectory(
+            validatedDirectory,
+            activeUsername: activeUsername,
+            using: sftp
+        )
+
+        try await ensureDirectoryExists(resolvedDirectory, using: sftp)
+
+        let targetPath = RemotePathBuilder.join(
+            directory: resolvedDirectory,
+            filename: validatedFilename
+        )
+
+        let file: any SFTPFileHandleProtocol
+        do {
+            file = try await sftp.openFile(
+                filePath: targetPath,
+                flags: [.write, .create, .truncate]
+            )
+        } catch {
+            throw CitadelSSHError.sftpUnavailable(
+                SFTPErrorFormatter.describe(error, step: "open", path: targetPath)
+            )
+        }
+
+        do {
+            if data.isEmpty {
+                onProgress?(SFTPUploadProgress(bytesUploaded: 0, totalBytes: 0))
+            } else {
+                var offset = 0
+                while offset < data.count {
+                    let end = min(offset + effectiveChunkSize, data.count)
+                    let chunk = Data(data[offset..<end])
+                    do {
+                        try await file.write(chunk, at: UInt64(offset))
+                    } catch {
+                        throw CitadelSSHError.sftpUnavailable(
+                            SFTPErrorFormatter.describe(error, step: "write", path: targetPath)
+                        )
+                    }
+                    offset = end
+                    onProgress?(
+                        SFTPUploadProgress(
+                            bytesUploaded: Int64(offset),
+                            totalBytes: totalBytes
+                        )
+                    )
+                }
+            }
+            do {
+                try await file.close()
+            } catch {
+                throw CitadelSSHError.sftpUnavailable(
+                    SFTPErrorFormatter.describe(error, step: "close", path: targetPath)
+                )
+            }
+        } catch {
+            try? await file.close()
+            throw error
+        }
+
+        let terminalInsertPath = pathRewriteRule?.rewrite(targetPath) ?? targetPath
+        let escapedTerminalPath = POSIXShellEscaper.escape(terminalInsertPath, trailingSpace: true)
+
+        return SFTPUploadResult(
+            remoteSFTPPath: targetPath,
+            terminalInsertPath: terminalInsertPath,
+            escapedTerminalPath: escapedTerminalPath,
+            bytesUploaded: totalBytes
+        )
+    }
+
+    private static func resolveTargetDirectory(
+        _ validatedDirectory: String,
+        activeUsername: String?,
+        using sftp: any SFTPSessionProtocol
+    ) async throws -> String {
+        if validatedDirectory.hasPrefix("~/") || validatedDirectory == "~" {
+            let home = try await resolveHomeDirectory(using: sftp)
+            return RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
+        }
+
+        // Seamless recovery for legacy v0.5.0 `workstation (WSL2)` / `Windows SSH` presets saved
+        // with the unedited placeholder `/home/user/.term-uploads` or `C:/Users/user/.term-uploads`
+        // when the connected SSH account is not `user` and that placeholder home does not exist.
+        if let placeholderHome = RemotePathBuilder.legacyPresetPlaceholderHome(
+            for: validatedDirectory,
+            activeUsername: activeUsername
+        ) {
+            let targetExists = (try? await sftp.getAttributes(at: validatedDirectory)) != nil
+            let placeholderHomeExists = targetExists || ((try? await sftp.getAttributes(at: placeholderHome)) != nil)
+            if !placeholderHomeExists {
+                let home = try await resolveHomeDirectory(using: sftp)
+                return RemotePathBuilder.expandTilde("~/.term-uploads", homeDirectory: home)
+            }
+        }
+
+        return validatedDirectory.replacingOccurrences(of: "\\", with: "/")
+    }
+
+    private static func resolveHomeDirectory(using sftp: any SFTPSessionProtocol) async throws -> String {
+        var lastError: Error?
+        for candidate in [".", ""] {
+            do {
+                let realPath = try await sftp.getRealPath(atPath: candidate)
+                let trimmed = realPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmed.isEmpty {
+                    return trimmed
+                }
+            } catch {
+                lastError = error
+            }
+        }
+
+        if let lastError {
+            throw CitadelSSHError.sftpUnavailable(
+                SFTPErrorFormatter.describe(lastError, step: "realpath", path: ".")
+            )
+        }
+        throw CitadelSSHError.sftpUnavailable(
+            "[realpath] Failed to determine remote home directory."
+        )
+    }
+
+    private static func ensureDirectoryExists(
+        _ directory: String,
+        using sftp: any SFTPSessionProtocol
+    ) async throws {
+        if let existingAttrs = try? await sftp.getAttributes(at: directory) {
+            try validateIsDirectoryIfKnown(existingAttrs, path: directory)
+            return
+        }
+
+        let ancestors = RemotePathBuilder.ancestorDirectories(for: directory)
+        var lastMkdirError: (dir: String, error: Error)?
+
+        for dir in ancestors {
+            if let existingAttrs = try? await sftp.getAttributes(at: dir) {
+                try validateIsDirectoryIfKnown(existingAttrs, path: dir)
+                continue
+            }
+
+            do {
+                try await sftp.createDirectory(atPath: dir)
+            } catch {
+                // Re-stat to handle already-exists / concurrent-creation races where OpenSSH
+                // returns SSH_FX_FAILURE for an existing directory.
+                if let existingAttrs = try? await sftp.getAttributes(at: dir) {
+                    try validateIsDirectoryIfKnown(existingAttrs, path: dir)
+                    continue
+                }
+                lastMkdirError = (dir, error)
+            }
+        }
+
+        if let finalAttrs = try? await sftp.getAttributes(at: directory) {
+            try validateIsDirectoryIfKnown(finalAttrs, path: directory)
+            return
+        }
+
+        if let lastMkdirError {
+            throw CitadelSSHError.sftpUnavailable(
+                SFTPErrorFormatter.describe(lastMkdirError.error, step: "mkdir", path: lastMkdirError.dir)
+            )
+        }
+        throw CitadelSSHError.sftpUnavailable(
+            "[mkdir] '\(directory)': Remote directory does not exist and could not be created."
+        )
+    }
+
+    private static func validateIsDirectoryIfKnown(
+        _ attributes: SFTPFileAttributes,
+        path: String
+    ) throws {
+        guard let permissions = attributes.permissions else { return }
+        let fileTypeBits = permissions & 0o170000
+        // Only reject when POSIX file type bits are populated and indicate a non-directory/non-symlink.
+        if fileTypeBits != 0 && fileTypeBits != 0o040000 && fileTypeBits != 0o120000 {
+            throw CitadelSSHError.sftpUnavailable(
+                "[mkdir] '\(path)': Remote path exists and is not a directory."
+            )
+        }
+    }
+}
+
 /// Pure-Swift SwiftNIO SSH2 PTY + SFTP transport backed by `Citadel`.
 public final class CitadelSSHClient: TerminalTransportProtocol {
     public static let defaultKeepaliveInterval: Duration = .seconds(15)
     public static let defaultLivenessProbeTimeout: Duration = .seconds(3)
-    fileprivate static let sftpUploadChunkSize = 32_000
+    fileprivate static let sftpUploadChunkSize = SFTPUploadPipeline.defaultChunkSize
 
     public var handlesStartupCommandInternally: Bool { true }
 
@@ -1427,87 +1788,41 @@ private actor InternalState {
             throw CitadelSSHError.notConnected
         }
 
-        let validatedDirectory = try RemotePathBuilder.validateDirectory(remoteDirectory)
-        let validatedFilename = try RemotePathBuilder.validateFilename(filename)
+        _ = try RemotePathBuilder.validateDirectory(remoteDirectory)
+        _ = try RemotePathBuilder.validateFilename(filename)
 
-        let totalBytes = Int64(data.count)
-        let chunkSize = CitadelSSHClient.sftpUploadChunkSize
-
+        let username = activeProfile?.username
+        let sftpClient: SFTPClient
         do {
-            let remoteFilePath: String = try await clientBox.client.withSFTP { sftp in
-                let resolvedDirectory: String
-                if validatedDirectory.hasPrefix("~/") || validatedDirectory == "~" {
-                    // Resolve home directory via SFTP realpath(".") which returns the user's home
-                    // directory on most servers.
-                    let realPath = try await sftp.getRealPath(atPath: ".")
-                    guard !realPath.isEmpty else {
-                        throw CitadelSSHError.sftpUnavailable("Failed to determine remote home directory")
-                    }
-                    let home = realPath
-                    let expanded = RemotePathBuilder.expandTilde(validatedDirectory, homeDirectory: home)
-                    resolvedDirectory = expanded
-                } else {
-                    resolvedDirectory = validatedDirectory.replacingOccurrences(of: "\\", with: "/")
-                }
-
-                let ancestors = RemotePathBuilder.ancestorDirectories(for: resolvedDirectory)
-                for dir in ancestors {
-                    let exists = (try? await sftp.getAttributes(at: dir)) != nil
-                    if !exists {
-                        try? await sftp.createDirectory(atPath: dir)
-                    }
-                }
-
-                let targetPath = RemotePathBuilder.join(
-                    directory: resolvedDirectory,
-                    filename: validatedFilename
-                )
-
-                let file = try await sftp.openFile(
-                    filePath: targetPath,
-                    flags: [.write, .create, .truncate]
-                )
-
-                do {
-                    if data.isEmpty {
-                        onProgress?(SFTPUploadProgress(bytesUploaded: 0, totalBytes: 0))
-                    } else {
-                        var offset = 0
-                        while offset < data.count {
-                            let end = min(offset + chunkSize, data.count)
-                            let slice = data[offset..<end]
-                            try await file.write(ByteBuffer(bytes: slice), at: UInt64(offset))
-                            offset = end
-                            onProgress?(
-                                SFTPUploadProgress(
-                                    bytesUploaded: Int64(offset),
-                                    totalBytes: totalBytes
-                                )
-                            )
-                        }
-                    }
-                    try await file.close()
-                } catch {
-                    try? await file.close()
-                    throw error
-                }
-
-                return targetPath
-            }
-
-            let terminalInsertPath = pathRewriteRule?.rewrite(remoteFilePath) ?? remoteFilePath
-            let escapedTerminalPath = POSIXShellEscaper.escape(terminalInsertPath, trailingSpace: true)
-
-            return SFTPUploadResult(
-                remoteSFTPPath: remoteFilePath,
-                terminalInsertPath: terminalInsertPath,
-                escapedTerminalPath: escapedTerminalPath,
-                bytesUploaded: totalBytes
+            sftpClient = try await clientBox.client.openSFTP()
+        } catch {
+            throw CitadelSSHError.sftpUnavailable(
+                SFTPErrorFormatter.describe(error, step: "openSFTP")
             )
+        }
+
+        let session = CitadelSFTPSession(client: sftpClient)
+        do {
+            let result = try await SFTPUploadPipeline.upload(
+                using: session,
+                data: data,
+                remoteDirectory: remoteDirectory,
+                filename: filename,
+                activeUsername: username,
+                chunkSize: CitadelSSHClient.sftpUploadChunkSize,
+                pathRewriteRule: pathRewriteRule,
+                onProgress: onProgress
+            )
+            try? await session.close()
+            return result
         } catch let error as CitadelSSHError {
+            try? await session.close()
             throw error
         } catch {
-            throw CitadelSSHError.sftpUnavailable(error.localizedDescription)
+            try? await session.close()
+            throw CitadelSSHError.sftpUnavailable(
+                SFTPErrorFormatter.describe(error, step: "upload")
+            )
         }
     }
 
