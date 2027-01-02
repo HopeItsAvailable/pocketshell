@@ -5,7 +5,7 @@ import Foundation
 public enum AppVersionInfo {
     /// Marketing version shown when the running bundle does not provide one
     /// (e.g., SwiftPM tests and previews).
-    public static let fallbackVersion = "0.5.0"
+    public static let fallbackVersion = "0.5.1"
 
     /// Reads the marketing version (`CFBundleShortVersionString`) from `bundle`
     /// (default `.main`). Falls back to `fallbackVersion` when absent or blank.
@@ -34,8 +34,8 @@ public enum AppVersionInfo {
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
     }
 
-    /// Formats version and build as `Pocketshell v0.5.0 (Build 1)`,
-    /// or `Pocketshell v0.5.0` when the build is empty.
+    /// Formats version and build as `Pocketshell v0.5.1 (Build 1)`,
+    /// or `Pocketshell v0.5.1` when the build is empty.
     /// An empty version falls back to `fallbackVersion`.
     public static func displayString(version: String, build: String) -> String {
         let trimmedVersion = version.trimmingCharacters(in: .whitespacesAndNewlines)
