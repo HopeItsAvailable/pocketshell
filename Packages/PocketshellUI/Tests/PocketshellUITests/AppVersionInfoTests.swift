@@ -102,7 +102,7 @@ final class SettingsViewVersionFooterTests: XCTestCase {
         controller.view.layoutIfNeeded()
 
         let fitting = controller.view.sizeThatFits(
-            in: CGSize(width: 390, height: UIView.layoutFittingExpandedSize.height)
+            CGSize(width: 390, height: UIView.layoutFittingExpandedSize.height)
         )
         XCTAssertGreaterThan(fitting.height, 0)
 
