@@ -482,23 +482,17 @@ final class TerminalScrollEngineTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(clampedRect.minY, view.bounds.minY)
         XCTAssertGreaterThan(clampedRect.height, 0)
 
-        // Probe whether simulator pasteboard is writable in this test host, then trigger the
-        // actual Copy UIAction and verify clipboard extraction + clean selection teardown.
-        let probeSentinel = "__pocketshell_copy_probe__"
-        UIPasteboard.general.string = probeSentinel
-        let pasteboardWritable = (UIPasteboard.general.string == probeSentinel)
-
+        // Trigger the actual Copy UIAction and verify clean selection teardown via
+        // copyInvocationCount (avoids UIPasteboard.general which hangs in hostless xctest).
         let copyAction = try XCTUnwrap(activeActions.first)
         XCTAssertEqual(copyAction.title, "Copy")
         copyAction.performWithSender(nil, target: nil)
 
+        XCTAssertEqual(view.copyInvocationCount, 1)
         XCTAssertFalse(view.hasActiveSelection)
         XCTAssertFalse(view.isInlineSelectionActive)
         XCTAssertTrue(view.allowMouseReporting)
         XCTAssertEqual(view.wheelScrollPanGesture?.isEnabled, true)
-        if pasteboardWritable {
-            XCTAssertEqual(UIPasteboard.general.string, "pocketshell-inline-token")
-        }
 
         // Select All must also activate selection and expose Copy immediately.
         view.selectAll(nil)
@@ -511,12 +505,9 @@ final class TerminalScrollEngineTests: XCTestCase {
         )
 
         view.copy(nil)
+        XCTAssertEqual(view.copyInvocationCount, 2)
         XCTAssertFalse(view.hasActiveSelection)
         XCTAssertTrue(view.allowMouseReporting)
-        if pasteboardWritable {
-            let copiedAll = UIPasteboard.general.string ?? ""
-            XCTAssertTrue(copiedAll.contains("pocketshell-inline-token"))
-        }
     }
 
     @MainActor

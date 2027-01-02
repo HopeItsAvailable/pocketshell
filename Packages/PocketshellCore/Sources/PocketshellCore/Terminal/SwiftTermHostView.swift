@@ -299,6 +299,7 @@ internal final class PocketshellTerminalView: TerminalView {
     private var editMenuDelegate: InlineSelectionEditMenuDelegate?
     internal private(set) weak var activeSelectionPanGesture: UIPanGestureRecognizer?
     internal private(set) var isInlineSelectionActive = false
+    internal private(set) var copyInvocationCount: Int = 0
     private var savedAllowMouseReporting: Bool?
     private var lastSelectionEndedUptime: TimeInterval = 0
     private var lastSelectionMenuAnchorPoint: CGPoint?
@@ -467,6 +468,7 @@ internal final class PocketshellTerminalView: TerminalView {
 
     override func copy(_ sender: Any?) {
         dismissInlineEditMenu()
+        copyInvocationCount += 1
         super.copy(sender)
         endInlineSelectionIfNeeded()
     }
@@ -549,20 +551,19 @@ internal final class PocketshellTerminalView: TerminalView {
 
     internal func makeInlineSelectionEditMenu() -> UIMenu? {
         var actions: [UIMenuElement] = []
-        // Always include Copy so it appears in the iOS 16+ edit menu.
-        // It is disabled when there is no active selection.
-        let copyTitle = "Copy"
-        let copyIdentifier = UIAction.Identifier("pocketshell.terminal.copy")
-        let copyAction = UIAction(
-            title: copyTitle,
-            identifier: copyIdentifier
-        ) { [weak self] _ in
-            self?.copy(nil)
+        // Include Copy only when there is an active selection, so the idle menu shows
+        // "Select All | Paste" and the active-selection menu shows "Copy | Select All | Paste".
+        if hasActiveSelection {
+            let copyTitle = "Copy"
+            let copyIdentifier = UIAction.Identifier("pocketshell.terminal.copy")
+            let copyAction = UIAction(
+                title: copyTitle,
+                identifier: copyIdentifier
+            ) { [weak self] _ in
+                self?.copy(nil)
+            }
+            actions.append(copyAction)
         }
-        if !hasActiveSelection {
-            copyAction.attributes = .disabled
-        }
-        actions.append(copyAction)
         actions.append(
             UIAction(
                 title: "Select All",
@@ -609,7 +610,8 @@ internal final class PocketshellTerminalView: TerminalView {
             Task { @MainActor in
                 guard let self,
                       self.menuPresentationGeneration == generation,
-                      self.hasActiveSelection else {
+                      self.hasActiveSelection,
+                      self.window?.windowScene != nil else {
                     return
                 }
                 self.dismissLegacyMenuController()
