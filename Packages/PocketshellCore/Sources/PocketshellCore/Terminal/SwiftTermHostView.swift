@@ -549,16 +549,20 @@ internal final class PocketshellTerminalView: TerminalView {
 
     internal func makeInlineSelectionEditMenu() -> UIMenu? {
         var actions: [UIMenuElement] = []
-        if hasActiveSelection {
-            actions.append(
-                UIAction(
-                    title: "Copy",
-                    identifier: UIAction.Identifier("pocketshell.terminal.copy")
-                ) { [weak self] _ in
-                    self?.copy(nil)
-                }
-            )
+        // Always include Copy so it appears in the iOS 16+ edit menu.
+        // It is disabled when there is no active selection.
+        let copyTitle = "Copy"
+        let copyIdentifier = UIAction.Identifier("pocketshell.terminal.copy")
+        let copyAction = UIAction(
+            title: copyTitle,
+            identifier: copyIdentifier
+        ) { [weak self] _ in
+            self?.copy(nil)
         }
+        if !hasActiveSelection {
+            copyAction.attributes = .disabled
+        }
+        actions.append(copyAction)
         actions.append(
             UIAction(
                 title: "Select All",

@@ -256,8 +256,8 @@ final class PathRewriteAndEscapingTests: XCTestCase {
         private let lock = NSLock()
         var realPathResponses: [String: Result<String, Error>] = [".": .success("/home/cisco")]
         var existingPaths: [String: SFTPFileAttributes] = [
-            "/home": Self.directoryAttributes,
-            "/home/cisco": Self.directoryAttributes
+            "/home": MockSFTPSession.directoryAttributes,
+            "/home/cisco": MockSFTPSession.directoryAttributes
         ]
         var mkdirErrors: [String: Error] = [:]
         var createOnMkdirFailurePaths: Set<String> = []
