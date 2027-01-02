@@ -1030,7 +1030,12 @@ internal enum SFTPUploadPipeline {
             activeUsername: activeUsername
         ) {
             let targetExists = (try? await sftp.getAttributes(at: validatedDirectory)) != nil
-            let placeholderHomeExists = targetExists || ((try? await sftp.getAttributes(at: placeholderHome)) != nil)
+            let placeholderHomeExists: Bool
+            if targetExists {
+                placeholderHomeExists = true
+            } else {
+                placeholderHomeExists = (try? await sftp.getAttributes(at: placeholderHome)) != nil
+            }
             if !placeholderHomeExists {
                 let home = try await resolveHomeDirectory(using: sftp)
                 return RemotePathBuilder.expandTilde("~/.term-uploads", homeDirectory: home)

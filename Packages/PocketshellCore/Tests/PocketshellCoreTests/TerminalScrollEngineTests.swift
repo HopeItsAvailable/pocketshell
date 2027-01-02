@@ -446,7 +446,7 @@ final class TerminalScrollEngineTests: XCTestCase {
         XCTAssertFalse(view.hasActiveSelection)
         XCTAssertFalse(
             view.canPerformAction(
-                #selector(UIResponder.copy(_:)),
+                #selector(UIResponderStandardEditActions.copy(_:)),
                 withSender: nil
             )
         )
@@ -464,7 +464,7 @@ final class TerminalScrollEngineTests: XCTestCase {
         XCTAssertTrue(view.hasActiveSelection)
         XCTAssertTrue(
             view.canPerformAction(
-                #selector(UIResponder.copy(_:)),
+                #selector(UIResponderStandardEditActions.copy(_:)),
                 withSender: nil
             )
         )
