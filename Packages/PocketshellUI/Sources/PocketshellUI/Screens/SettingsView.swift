@@ -37,6 +37,7 @@ public struct SettingsView: View {
                 voiceSection
                 imageUploadSection
                 connectionSection
+                versionFooter
             }
             .scrollContentBackground(.hidden)
             .background(ObsidianTheme.background)
@@ -439,5 +440,19 @@ public struct SettingsView: View {
             .font(ObsidianTheme.sectionHeaderFont)
             .foregroundStyle(ObsidianTheme.textSecondary)
             .tracking(0.8)
+    }
+
+    // MARK: - Version Footer
+
+    private var versionFooter: some View {
+        Section {
+            Text(AppVersionInfo.currentDisplayString())
+                .font(ObsidianTheme.captionFont)
+                .foregroundStyle(ObsidianTheme.textSecondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .padding(.vertical, 8)
+                .listRowBackground(Color.clear)
+                .accessibilityIdentifier("settings.versionFooter")
+        }
     }
 }
